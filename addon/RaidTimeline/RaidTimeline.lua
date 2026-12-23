@@ -1,6 +1,46 @@
 -- =====================================================================
--- RaidTimeline（仮称）  v0.6.9  記録モード ＋ ドライラン ＋ 実行（oGCD） ＋ 音（wav） ＋ タイムライン表示 ＋ プラン編集
+-- RaidTimeline（仮称）  v0.7.9  記録モード ＋ ドライラン ＋ 実行（oGCD） ＋ 音（wav） ＋ タイムライン表示 ＋ プラン編集 ＋ ポジション
 --
+-- v0.7.9：画面の文字に、画面のフォントに無い文字（ギリシャ文字 α・β、ローマ数字 Ⅰ、丸数字 ① など）があると「?」になるので、
+--           画面に出すときだけ近い文字に置き換える（α→アルファ・Ⅱ→II・①→(1) など。RTL_UI_S）。ログ・ファイルはそのまま
+-- v0.7.8：デバフの名前。タイムラインの buffs が空・ID の数字だけなら names\\buffs.lua の名前を使う
+--           （変換ツール v1.2.0 がリプレイ＋記録ログで名前の代わりに ID を書いていたため）
+-- v0.7.7：デバフの分岐（ユーザーの要望）。イベントの match に buff（自分に付くデバフ。{ ID, ... }）を書くと、
+--           予定時刻 ± tolerance の中で自分に付いたデバフで照合する（match = { buff = { A, B, C }, on = "self" }）。
+--           「付いた時」＝詠唱開始（ref = "start"）、「切れる時」＝着弾（ref = "hit"。付いた時 ＋ 残り秒数。cast は予定の秒数）。
+--           プランのエントリに onBuff（ID・{ ID, ... }・"none"。"none" は予定＋tolerance を過ぎてもどれも付かなかったとき）。
+--           「なし」は判定の時刻（予定＋tolerance）まで待つ。プラン編集の「分岐」の行・タイムライン表示も対応。
+--           タイムラインの buffs = { [ID] = "名前" }（任意。無ければ names\buffs.lua）
+-- v0.7.6：複合のきっかけ any・all（フェーズのきっかけ・同期点。ユーザーの要望）。
+--           { type = "any", of = { きっかけ, ... } }：どれか 1 つが来たら。
+--           { type = "all", of = { きっかけ, ... }, within = 秒 }：全部がそろったら（そろった時刻＝最後のもの。within があれば
+--           その秒数の中でそろったときだけ）。of の中は combat_start と any・all 以外の種類（nth もそれぞれ数える）。
+--           同期点の any・all の中に hp_below は書けない（注意を出して、その同期点は使わない）
+-- v0.7.5：「表で自動」（settings.posAuto。既定 オン）：今のジョブがポジションの表にあるポジションを、ドライランの自分のポジション
+--           （settings.position）にそのまま入れる（ユーザーの要望。v0.7.4 の「固定していなければ表」をやめ、ボタンにも出す）。
+--           表に無ければ ANY。表・ジョブが変わったら合わせる（戦闘中は戦闘後）。ポジションのボタンを手で押すと手動（オフ）。
+--           チェック「表で自動」はドライランの画面とポジションの画面の自分の行
+-- v0.7.4：自分のポジションも表で決め、プランのファイル（<ジョブ>_<ポジション>.lua）を自動で選ぶ（ユーザーの要望）。
+--           ドライランで決めたポジションは「固定」として今までどおり先。決めていなければ表で自分のジョブがあるポジション
+--           （ほかの人に負けたら・表に無ければ <ジョブ>_ANY.lua）。パーティ・表・ジョブが変わったら読み直す（戦闘中は終わってから）
+-- v0.7.3：ポジションの画面を、ジョブのアイコンをドラッグして並べる表に（ユーザーの要望）。ポジションごとにジョブを何個でも置ける
+--           （例 ST = PLD・WAR・GNB。1 つのジョブは 1 つのポジションにだけ。同じポジションの中は左ほど優先）。右クリックで外す。
+--           「例の並びにする」「全部はずす」。party.lua は format 2（positions = { ST = { "PLD", "WAR", "GNB" }, ... }）。
+--           v0.7.1 の party.lua（members）も読める。アイコンは icon\job\<略号>.png（無ければ略号の文字）
+-- v0.7.2：メニューの置き場所：FFXIVMinion の下の一覧に「RaidTimeline」を 1 行足し、その右に Recorder・Dry-run・Timeline・
+--           Plan・Position を出す（AnyoneCore と同じ形。ml_gui.ui_mgr:AddMember ＋ AddSubMember）。AddSubMember が無い・
+--           失敗したときは今までどおり「RaidTimeline」の見出しを作る。メニューの関数の一覧を logs\menu_probe.txt に書く（調査用）
+-- v0.7.1：味方のポジションの割り当てを、名前ではなくジョブで覚える（party.lua は { job = "WAR", pos = "MT" }）。
+--           パーティに同じジョブが 2 人いる場合には対応しない（ユーザーの決定。後の人は提案になる）
+-- v0.7.0：ポジション画面（別ウィンドウ「RaidTimeline ポジション」。メニュー「RaidTimeline → Position」、ドライランの画面の「味方」）：
+--           パーティの各メンバーに MT〜D4 を割り当てる。自分の行＝ドライランの自分のポジション。手で決めた割り当ては名前で（v0.7.1 でジョブに）
+--           party.lua に保存し、同じメンバーなら次回も使う。空いているポジションはロールから提案（タンク→MT/ST、ヒーラー→H1/H2、
+--           近接→D1/D2、遠隔物理→D3、魔法→D4。同じロールの中はパーティ一覧の順）。設定（settings.lua）：posWindow
+--         プランの対象 target = { type = "position", pos = "D2" }（割り当てた味方）。割り当てなし・いない は「未実行：対象なし」、
+--           戦闘不能は「未実行：対象が戦闘不能」（理由は detail）。満たされているかの確認先 satisfiedBy.on にもポジションを書ける。
+--           プラン編集の対象に「味方」（MT〜D4）
+--         フェーズのきっかけ・同期点に cast_end・buff_gain・map_effect・entity_appear・entity_disappear（どれも nth 付き）。
+--           同期点は cast_start に加えて、これらと targetable でも合わせられる。種類は RTL.TL_TRIG の表で持つ（後から足せる）
 -- v0.6.9：同じマップに前半・後半などのタイムラインが複数あるとき（1327_x_p1.lua・1327_x_p2.lua など）：
 --         ・戦闘開始のとき、パーティが最初に攻撃した敵（ターゲット）が、どのタイムラインの「始まりの敵」かで選ぶ
 --           （始まりの敵＝戦闘開始のフェーズで最初の 30 秒に詠唱する敵。v0.6.8 までは entities の敵がいる最初のものだったので、
@@ -94,7 +134,7 @@
 
 RTL = RTL or {}
 
-RTL.version = "0.6.9"
+RTL.version = "0.7.9"
 RTL.path = GetLuaModsPath().."\\RaidTimeline"
 
 -- 設定（settings.lua に保存されるのは record・window・dryrun・execute・position・dryWindow・sound・soundLead・soundMode・soundDir と、
@@ -104,6 +144,7 @@ RTL.settings = {
     dryrun      = true,   -- ドライランする
     execute     = false,  -- 実行する（ドライランの判定が「実行」になったアクションを実際に使う。既定 OFF）
     position    = nil,    -- 自分のポジション（MT/ST/H1/H2/D1〜D4。nil なら <job>_ANY だけ）
+    posAuto     = true,   -- 自分のポジションをポジションの表（自分のジョブ）で自動で決める（v0.7.5。手でボタンを押すと false）
     sound       = true,   -- 音を鳴らす（プランの sound。実行の ON/OFF・一時停止とは別。v0.4.0）
     soundLead   = 0.0,    -- 早めに鳴らす秒数（再生までの遅れの補正。画面で 0.05 秒ずつ変えられる）
     soundMode   = "resident", -- "resident"（PowerShell を常駐させて 1 行ずつ送る）／"oneshot"（鳴らすたびに起動）
@@ -304,8 +345,10 @@ function RTL_LoadSettings()
         if (t.dryrun ~= nil) then RTL.settings.dryrun = (t.dryrun == true) end
         if (t.execute ~= nil) then RTL.settings.execute = (t.execute == true) end
         if (type(t.position) == "string" and t.position ~= "") then RTL.settings.position = t.position end
+        if (t.posAuto ~= nil) then RTL.settings.posAuto = (t.posAuto == true) end                -- v0.7.5
         if (t.dryWindow ~= nil and RTL.window2) then RTL.window2.open = (t.dryWindow == true) end
         if (t.planWindow ~= nil and RTL.pe) then RTL.pe.open = (t.planWindow == true) end
+        if (t.posWindow ~= nil and RTL.pos) then RTL.pos.open = (t.posWindow == true) end     -- v0.7.0
         if (t.sound ~= nil) then RTL.settings.sound = (t.sound == true) end
         if (type(t.soundLead) == "number" and t.soundLead >= 0 and t.soundLead <= 2) then RTL.settings.soundLead = t.soundLead end
         if (t.soundMode == "resident" or t.soundMode == "oneshot") then RTL.settings.soundMode = t.soundMode end
@@ -343,8 +386,10 @@ function RTL_SaveSettings()
     pcall(FileSave, RTL.path.."\\settings.lua", {
         record = RTL.settings.record, window = RTL.window.open,
         dryrun = RTL.settings.dryrun, execute = (RTL.settings.execute == true), position = RTL.settings.position or "",
+        posAuto = (RTL.settings.posAuto ~= false),
         dryWindow = (RTL.window2 == nil) or RTL.window2.open,
         planWindow = (RTL.pe ~= nil and RTL.pe.open == true),
+        posWindow = (RTL.pos ~= nil and RTL.pos.open == true),
         sound = (RTL.settings.sound == true), soundLead = RTL.settings.soundLead, soundMode = RTL.settings.soundMode,
         soundDir = RTL.settings.soundDir or "",
         tvShow = (RTL.settings.tvShow ~= false), tvLock = (RTL.settings.tvLock == true),
@@ -842,6 +887,8 @@ end
 --   v1 = 番号、v2 = "状態1/状態2"
 function RTL_OnMapEffect(...)
     RTL_ApiCount("mapeffect")
+    -- ドライランのきっかけ・同期点（v0.7.0。記録モードを止めても動く）
+    if (RTL_TL_OnMapEffect) then RTL_Safe("TL_OnMapEffect", RTL_TL_OnMapEffect, ...) end
     if (not RTL_Active()) then return end
     RTL_ApiDump("OnMapEffect", ...)
     local a, b, c = ...
@@ -1737,9 +1784,47 @@ end
 -- 文字
 -- ---------------------------------------------------------------------
 
+-- 画面のフォントに無い文字を、画面に出すときだけ近い文字に置き換える（v0.7.9）。ログ・ファイルの文字は変えない
+--   ギリシャ文字（α→アルファ・Ω→オメガ）、ローマ数字（Ⅱ→II）、丸数字（①→(1)）、矢印、記号の一部。それ以外はそのまま
+RTL_UI_GLYPH = (function()
+    local m = {}
+    -- ギリシャ文字は日本語の読み（ユーザーの要望：アルファベットだと分かりにくい）。大文字も同じ読み
+    local lower = "αβγδεζηθικλμνξοπρστυφχψω"
+    local upper = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"
+    local yomi = { "アルファ", "ベータ", "ガンマ", "デルタ", "イプシロン", "ゼータ", "イータ", "シータ", "イオタ", "カッパ",
+                   "ラムダ", "ミュー", "ニュー", "クサイ", "オミクロン", "パイ", "ロー", "シグマ", "タウ", "ウプシロン",
+                   "ファイ", "カイ", "プサイ", "オメガ" }
+    local greek = {}
+    local k = 0
+    for c in lower:gmatch("[\206\207][\128-\191]") do k = k + 1; greek[#greek + 1] = c; greek[#greek + 1] = yomi[k] end
+    k = 0
+    for c in upper:gmatch("[\206\207][\128-\191]") do k = k + 1; greek[#greek + 1] = c; greek[#greek + 1] = yomi[k] end
+    greek[#greek + 1] = "ς"; greek[#greek + 1] = "シグマ"
+    for i = 1, #greek, 2 do m[greek[i]] = greek[i + 1] end
+    local roman = { "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ", "Ⅺ", "Ⅻ" }
+    local rlat = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII" }
+    local rsm = { "ⅰ", "ⅱ", "ⅲ", "ⅳ", "ⅴ", "ⅵ", "ⅶ", "ⅷ", "ⅸ", "ⅹ" }
+    for i, c in ipairs(roman) do m[c] = rlat[i] end
+    for i, c in ipairs(rsm) do m[c] = string.lower(rlat[i]) end
+    local circ = { "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳" }
+    for i, c in ipairs(circ) do m[c] = "("..i..")" end
+    local other = { "→", "->", "←", "<-", "↑", "^", "↓", "v", "’", "'", "‘", "'", "“", "\"", "”", "\"",
+                    "★", "*", "☆", "*", "♪", "~", "※", "*", "—", "-", "–", "-", "≒", "=", "×", "x", "÷", "/" }
+    for i = 1, #other, 2 do m[other[i]] = other[i + 1] end
+    return m
+end)()
+
+function RTL_UI_S(s)
+    s = tostring(s)
+    if (not s:find("[\128-\255]")) then
+        return s
+    end
+    return (s:gsub("[\194-\244][\128-\191]*", RTL_UI_GLYPH))
+end
+
 function RTL_UI_Text(s, tone)
     local c = RTL_UI_Rgb(tone or "text")
-    GUI:TextColored(c[1], c[2], c[3], 1, tostring(s))
+    GUI:TextColored(c[1], c[2], c[3], 1, RTL_UI_S(s))
 end
 
 function RTL_UI_Muted(s)
@@ -1761,7 +1846,7 @@ end
 -- 文字の幅（GUI:CalcTextSize は幅と高さの 2 つを返す。tonumber(GUI:CalcTextSize(s)) と書くと高さが基数として渡り、
 --   幅が別の数に化ける（v0.5.0 の実機で、技名の後ろのバッジ・秒数が右にずれた原因）。必ずこれで 1 つ目だけを取る）
 function RTL_UI_TextW(s)
-    local w = GUI:CalcTextSize(tostring(s))
+    local w = GUI:CalcTextSize(RTL_UI_S(tostring(s)))
     return tonumber(w) or 0
 end
 
@@ -1785,7 +1870,7 @@ function RTL_UI_Fit(text, maxW)
 end
 
 function RTL_UI_FitCalc(text, maxW)
-    local tw = GUI:CalcTextSize(text)
+    local tw = GUI:CalcTextSize(RTL_UI_S(text))
     if (type(tw) ~= "number" or tw <= maxW) then
         return text, tw
     end
@@ -1798,7 +1883,7 @@ function RTL_UI_FitCalc(text, maxW)
             i = i - 1
         end
         s = s:sub(1, i - 1)
-        local w = GUI:CalcTextSize(s.."…")
+        local w = GUI:CalcTextSize(RTL_UI_S(s.."…"))
         if (type(w) ~= "number" or w <= maxW) then
             return s.."…", w
         end
@@ -1812,12 +1897,12 @@ end
 
 -- (x, y) にバッジを描いて幅を返す
 function RTL_UI_PillAt(x, y, text, tone)
-    local tw, th = GUI:CalcTextSize(text)
+    local tw, th = GUI:CalcTextSize(RTL_UI_S(text))
     tw, th = tonumber(tw) or 0, tonumber(th) or 0
     local px = 6
     local w = tw + px * 2
     GUI:AddRectFilled(x, y - 1, x + w, y + th + 1, RTL_UI_U32(tone, 0.20), (th + 2) * 0.5)
-    GUI:AddText(x + px, y, RTL_UI_U32(tone, 1), text)
+    GUI:AddText(x + px, y, RTL_UI_U32(tone, 1), RTL_UI_S(text))
     return w
 end
 
@@ -1825,7 +1910,7 @@ end
 function RTL_UI_Badge(text, tone)
     local x, y = GUI:GetCursorScreenPos()
     local w = RTL_UI_PillAt(x, y, text, tone)
-    local _, th = GUI:CalcTextSize(text)
+    local _, th = GUI:CalcTextSize(RTL_UI_S(text))
     GUI:Dummy(w, tonumber(th) or 0)
 end
 
@@ -1876,6 +1961,7 @@ function RTL_UI_Button(label, tone, small, w, h)
         col("Text", C.onPrimary, 1)
     end
     local ok, pressed
+    label = RTL_UI_S(label)       -- フォントに無い文字（v0.7.9）
     if (small) then
         ok, pressed = pcall(GUI.SmallButton, GUI, label)
     elseif (w) then
@@ -1907,7 +1993,7 @@ function RTL_UI_Segmented(id, items, current, small)
 end
 
 function RTL_UI_Toggle(label, v)
-    local nv, pressed = GUI:Checkbox(label, v == true)
+    local nv, pressed = GUI:Checkbox(RTL_UI_S(label), v == true)
     return nv == true, pressed == true
 end
 
@@ -2426,7 +2512,10 @@ RTL.TL = {
     handoffLeadSec = 1.3,  -- 引き継ぎ：HP が初めて減った時刻の何秒前を t0 にするか（記録ログ：最初の攻撃から HP が減るまで 1.2〜1.4 秒）
     positions    = { "MT", "ST", "H1", "H2", "D1", "D2", "D3", "D4" },
     COLUMNS      = "t,clock,phase,kind,ref,action,planned,actual,diff,result,detail",
+    goneScans    = 2,      -- entity_disappear：この回数続けて見えなければ消えた（記録モードと同じ。v0.7.0）
 }
+RTL.TL_POSSET = {}
+for _, p in ipairs(RTL.TL.positions) do RTL.TL_POSSET[p] = true end
 
 -- ジョブ ID → 略称（Player.job）
 RTL.TL_JOBS = {
@@ -2508,7 +2597,26 @@ function RTL_TL_ActionSet(v)
     return set
 end
 
-RTL.TL_TRIGGERS = { combat_start = true, cast_start = true, hp_below = true, targetable = true }
+-- きっかけの種類（v0.7.0 で表にした。新しい種類はここに足す）
+--   phase：フェーズのきっかけに使える／sync：同期点に使える／need：要る項目（checkTrigger が確かめる）
+--   count："trig"＝nth はそのきっかけの条件に合った回数（v0.7.0 の種類）。cast_start・cast_end・targetable は従来の数え方（2.4）
+RTL.TL_TRIG = {
+    combat_start     = { phase = true },
+    cast_start       = { phase = true, sync = true, need = { "entity", "action" } },
+    hp_below         = { phase = true },
+    targetable       = { phase = true, sync = true, need = { "entity" } },
+    cast_end         = { phase = true, sync = true, need = { "entity", "action" } },                  -- v0.7.0
+    buff_gain        = { phase = true, sync = true, need = { "buff" }, count = "trig" },              -- v0.7.0
+    map_effect       = { phase = true, sync = true, need = { "a" }, count = "trig" },                 -- v0.7.0
+    entity_appear    = { phase = true, sync = true, need = { "entity" }, count = "trig" },            -- v0.7.0
+    entity_disappear = { phase = true, sync = true, need = { "entity" }, count = "trig" },            -- v0.7.0
+    any              = { phase = true, sync = true, comp = true },                                    -- v0.7.6
+    all              = { phase = true, sync = true, comp = true },                                    -- v0.7.6
+}
+RTL.TL_TRIGGERS = {}
+for k, v in pairs(RTL.TL_TRIG) do
+    if (v.phase) then RTL.TL_TRIGGERS[k] = true end
+end
 
 -- タイムラインを調べて、実行時に使う形に直す。致命的な誤りがあれば nil, メッセージ
 function RTL_TL_Prepare(tl, mapid)
@@ -2537,9 +2645,49 @@ function RTL_TL_Prepare(tl, mapid)
         return nil, "phases がありません"
     end
     local events, phaseIds = {}, {}
-    local function checkTrigger(tr, where)
+    local hasBuffEv = false   -- デバフの分岐のイベントがあるか（v0.7.7。あれば戦闘中に自分のバフを見る）
+    local trigs = {}     -- 種類 → きっかけ（フェーズのきっかけ・同期点の on）の一覧（v0.7.0）
+    -- 複合のきっかけ（v0.7.6）：compOf[中のきっかけ] = any / all、compSubs[種類] = 中のきっかけの一覧、
+    --   compPhase[any / all] = フェーズ、compSync[any / all] = { ph, si, sy }
+    local compOf, compSubs, compPhase, compSync = {}, {}, {}, {}
+    local function checkTrigger(tr, where, sub)
         if (type(tr) ~= "table" or type(tr.type) ~= "string") then
             return where.." の type がありません"
+        end
+        if (tr.type == "any" or tr.type == "all") then
+            if (sub) then
+                return where.." の中に "..tr.type.." は書けません（any・all の中に any・all は入れられません）"
+            end
+            local cnt = 0
+            if (type(tr.of) == "table") then
+                for _ in pairs(tr.of) do cnt = cnt + 1 end
+            end
+            if (cnt == 0) then
+                return where.." の "..tr.type.." には of（きっかけの一覧）が必要です"
+            end
+            if (tr.within ~= nil and type(tr.within) ~= "number") then
+                return where.." の within は数（秒）で書いてください"
+            end
+            tr.subs = {}
+            for i, s in ipairs(tr.of) do
+                local w2 = where..".of["..i.."]"
+                if (type(s) == "table" and s.type == "combat_start") then
+                    return w2.." に combat_start は書けません"
+                end
+                local e2 = checkTrigger(s, w2, true)
+                if (e2) then return e2 end
+                s.actionSet = RTL_TL_ActionSet(s.action)
+                s.buffSet = RTL_TL_ActionSet(s.buff)
+                compOf[s] = tr
+                local cl = compSubs[s.type]
+                if (not cl) then cl = {} compSubs[s.type] = cl end
+                cl[#cl + 1] = s
+                tr.subs[#tr.subs + 1] = s
+            end
+            if (#tr.subs ~= cnt) then
+                return where.." の of は { きっかけ, きっかけ, ... } の形で書いてください"
+            end
+            return nil
         end
         if (tr.entity ~= nil and not entityCid[tr.entity]) then
             return where.." の entity「"..tostring(tr.entity).."」が entities にありません"
@@ -2553,8 +2701,38 @@ function RTL_TL_Prepare(tl, mapid)
         if (tr.type == "targetable" and not tr.entity) then
             return where.." の targetable には entity が必要です"
         end
+        -- v0.7.0 の種類
+        if (tr.type == "cast_end" and (not tr.entity or not RTL_TL_IsNumList(tr.action))) then
+            return where.." の cast_end には entity と action が必要です"
+        end
+        if ((tr.type == "entity_appear" or tr.type == "entity_disappear") and not tr.entity) then
+            return where.." の "..tr.type.." には entity が必要です"
+        end
+        if (tr.type == "buff_gain") then
+            if (not RTL_TL_IsNumList(tr.buff)) then
+                return where.." の buff_gain には buff（バフ ID か { ID, ... }）が必要です"
+            end
+            local on = tr.on
+            if (on ~= nil and on ~= "self" and on ~= "party" and not entityCid[on] and not RTL.TL_POSSET[on]) then
+                return where.." の buff_gain の on「"..tostring(on).."」は self・party・entities のキー・ポジション（MT〜D4）のどれかです"
+            end
+        end
+        if (tr.type == "map_effect") then
+            if (type(tr.a) ~= "number" or (tr.b ~= nil and type(tr.b) ~= "number") or (tr.c ~= nil and type(tr.c) ~= "number")) then
+                return where.." の map_effect には a（番号）が必要です（b・c は数か省略）"
+            end
+        end
+        if (tr.nth ~= nil and type(tr.nth) ~= "number") then
+            return where.." の nth は数で書いてください"
+        end
         if (not RTL.TL_TRIGGERS[tr.type]) then
             warn[#warn + 1] = where.." の type「"..tr.type.."」にはまだ対応していません（無視します）"
+        end
+        -- 種類ごとの一覧（v0.7.0。きっかけの数え方・走査の要不要に使う）
+        if (RTL.TL_TRIG[tr.type]) then
+            local l = trigs[tr.type]
+            if (not l) then l = {} trigs[tr.type] = l end
+            l[#l + 1] = tr
         end
         return nil
     end
@@ -2568,7 +2746,9 @@ function RTL_TL_Prepare(tl, mapid)
         phaseIds[ph.id] = true
         local err = checkTrigger(ph.trigger, ph.id..".trigger")
         if (err) then return nil, err end
+        if (ph.trigger.subs) then compPhase[ph.trigger] = ph end      -- v0.7.6：any・all のフェーズのきっかけ
         ph.trigger.actionSet = RTL_TL_ActionSet(ph.trigger.action)
+        ph.trigger.buffSet = RTL_TL_ActionSet(ph.trigger.buff)       -- v0.7.0
         ph.events = ph.events or {}
         ph.syncs = ph.syncs or {}
         for ei, ev in ipairs(ph.events) do
@@ -2578,7 +2758,22 @@ function RTL_TL_Prepare(tl, mapid)
             if (events[ev.id]) then
                 return nil, "イベント ID「"..ev.id.."」が重複しています"
             end
-            if (ev.match ~= nil) then
+            if (type(ev.match) == "table" and ev.match.buff ~= nil) then
+                -- デバフの分岐（v0.7.7）：自分に付いたデバフで照合する。entity・action は書かない
+                local mt = ev.match
+                if (not RTL_TL_IsNumList(mt.buff)) then
+                    return nil, "イベント「"..ev.id.."」の match.buff は バフ ID か { ID, ... } で書いてください"
+                end
+                if (mt.on ~= nil and mt.on ~= "self") then
+                    return nil, "イベント「"..ev.id.."」の match.on は今は \"self\"（自分）だけです"
+                end
+                if (mt.entity ~= nil or mt.action ~= nil) then
+                    return nil, "イベント「"..ev.id.."」の match に buff と entity・action は一緒に書けません"
+                end
+                mt.isBuff = true
+                mt.buffSet = RTL_TL_ActionSet(mt.buff)
+                hasBuffEv = true
+            elseif (ev.match ~= nil) then
                 if (type(ev.match) ~= "table" or not entityCid[ev.match.entity] or not RTL_TL_IsNumList(ev.match.action)) then
                     return nil, "イベント「"..ev.id.."」の match が正しくありません"
                 end
@@ -2595,17 +2790,34 @@ function RTL_TL_Prepare(tl, mapid)
             end
             local err2 = checkTrigger(sy.on, ph.id..".syncs["..si.."].on")
             if (err2) then return nil, err2 end
-            if (sy.on.type ~= "cast_start") then
-                warn[#warn + 1] = ph.id..".syncs["..si.."] は cast_start 以外なので使いません"
+            if (not (RTL.TL_TRIG[sy.on.type] and RTL.TL_TRIG[sy.on.type].sync)) then
+                warn[#warn + 1] = ph.id..".syncs["..si.."] の type「"..tostring(sy.on.type).."」は同期点には使えないので使いません"
+            end
+            if (sy.on.subs) then       -- v0.7.6：any・all の同期点（中に同期点に使えない種類があれば使わない）
+                local bad = nil
+                for _, s in ipairs(sy.on.subs) do
+                    if (not (RTL.TL_TRIG[s.type] and RTL.TL_TRIG[s.type].sync)) then bad = s.type end
+                end
+                if (bad) then
+                    sy.on.noSync = true
+                    warn[#warn + 1] = ph.id..".syncs["..si.."] の "..sy.on.type.." の中の「"..bad.."」は同期点には使えないので、この同期点は使いません"
+                else
+                    compSync[sy.on] = { ph = ph, si = si, sy = sy }
+                end
             end
             sy.on.actionSet = RTL_TL_ActionSet(sy.on.action)
+            sy.on.buffSet = RTL_TL_ActionSet(sy.on.buff)                 -- v0.7.0
             sy.window = (type(sy.window) == "number") and sy.window or RTL.TL.syncWindow
         end
     end
     if (type(tl.actions) ~= "table") then
         tl.actions = {}
     end
-    return { entityCid = entityCid, cidSet = cidSet, events = events, warn = warn }
+    if (type(tl.buffs) ~= "table") then
+        tl.buffs = {}
+    end
+    return { entityCid = entityCid, cidSet = cidSet, events = events, warn = warn, trigs = trigs,
+             compOf = compOf, compSubs = compSubs, compPhase = compPhase, compSync = compSync, buffEvents = hasBuffEv }
 end
 
 -- timelines/<mapid>_*.lua をすべて読んでおく（ダンジョンなど 1 つのマップに複数のボスがいるため）。
@@ -2615,6 +2827,9 @@ function RTL_TL_LoadTimeline(mapid, fileName)
     local T = RTL.tl
     T.timeline, T.file, T.tlErr, T.tlWarn = nil, nil, nil, {}
     T.entityCid, T.cidSet, T.events = {}, {}, {}
+    T.trigs, T.needPresence = {}, false
+    T.compOf, T.compSubs, T.compPhase, T.compSync = {}, {}, {}, {}     -- v0.7.6
+    T.buffEvents = false                                               -- v0.7.7
     T.cands, T.manualPick = {}, (fileName ~= nil)
     T.files = RTL_TL_ListTimelines(mapid)
     local first = nil
@@ -2626,6 +2841,8 @@ function RTL_TL_LoadTimeline(mapid, fileName)
             if (prep) then
                 c.tl, c.prep = tl, prep
                 for cid in pairs(prep.cidSet) do T.cidSet[cid] = true end
+                -- 出現・消滅のきっかけがあれば、戦闘の外でも見えている敵を覚えておく（v0.7.0）
+                if (prep.trigs.entity_appear or prep.trigs.entity_disappear) then T.needPresence = true end
                 first = first or c
             else
                 c.err = perr
@@ -2660,6 +2877,10 @@ function RTL_TL_UseTimeline(c)
     end
     T.timeline, T.tlErr = c.tl, nil
     T.entityCid, T.events, T.tlWarn = c.prep.entityCid, c.prep.events, c.prep.warn
+    T.trigs = c.prep.trigs or {}
+    T.compOf, T.compSubs = c.prep.compOf or {}, c.prep.compSubs or {}           -- v0.7.6
+    T.compPhase, T.compSync = c.prep.compPhase or {}, c.prep.compSync or {}
+    T.buffEvents = (c.prep.buffEvents == true)                                  -- v0.7.7
     RTL_Msg("timeline: "..c.file.."  phases="..#c.tl.phases)
 end
 
@@ -2831,6 +3052,7 @@ end
 function RTL_TL_LoadPlan()
     local T = RTL.tl
     T.plan, T.planFile, T.planErr, T.planWarn = nil, nil, nil, {}
+    T.planPos, T.planPosSrc = nil, nil
     T.planSounds = 0
     RTL.snd.files = {}           -- wav の有無を見直す
     if (not T.timeline) then
@@ -2839,8 +3061,11 @@ function RTL_TL_LoadPlan()
     local mapid = T.timeline.meta.mapid
     local job = RTL_TL_JobName()
     local tries = {}
-    if (RTL.settings.position) then
-        tries[#tries + 1] = job.."_"..RTL.settings.position..".lua"
+    -- 自分のポジション：ドライランで決めたもの（固定）。決めていなければポジションの表（v0.7.4）
+    local myPos, myPosSrc = RTL_POS_MyPos()
+    T.planPos, T.planPosSrc = myPos, myPosSrc
+    if (myPos) then
+        tries[#tries + 1] = job.."_"..myPos..".lua"
     end
     tries[#tries + 1] = job.."_ANY.lua"
     local dir = RTL.path.."\\plans\\"..tostring(mapid).."\\"
@@ -2909,13 +3134,47 @@ function RTL_TL_LoadPlan()
                 e.execute = (e.execute ~= false)                          -- false ならドライランだけ（v0.3.0）
                 e.priority = (e.priority == "now") and "now" or "weave"   -- 実行の優先（v0.3.0）
                 -- 分岐の条件（v0.6.8）：onAction = ID か { ID, ... }。照合したアクションがこの中のときだけ使う
-                e.onSet = nil
-                if (e.onAction ~= nil) then
+                e.onSet, e.onNone, e.branch = nil, nil, nil
+                local evref0 = T.events[e.event]
+                local isBuffEv = evref0 and evref0.ev.match and evref0.ev.match.isBuff
+                if (isBuffEv and e.onAction ~= nil and e.onBuff == nil) then
+                    T.planWarn[#T.planWarn + 1] = e.id..": デバフの分岐のイベントには onAction ではなく onBuff を書いてください（onBuff として使います）"
+                    e.onBuff, e.onAction = e.onAction, nil
+                end
+                if (e.onBuff ~= nil) then
+                    -- デバフの分岐（v0.7.7）：onBuff = ID・{ ID, ... }・"none"（どれも付かなかった）
+                    local set, none, bad = {}, false, false
+                    local l = (type(e.onBuff) == "table") and e.onBuff or { e.onBuff }
+                    local cnt = 0
+                    for _, x in pairs(l) do
+                        cnt = cnt + 1
+                        if (type(x) == "number") then set[x] = true
+                        elseif (x == "none") then none = true
+                        else bad = true end
+                    end
+                    if (bad or cnt == 0) then
+                        T.planWarn[#T.planWarn + 1] = e.id..": onBuff は バフ ID・{ ID, ... }・\"none\" で書いてください（このエントリは使いません）"
+                        ok = false
+                    elseif (not isBuffEv) then
+                        T.planWarn[#T.planWarn + 1] = e.id..": onBuff はデバフの分岐のイベント（match.buff）にだけ使えます（このエントリは使いません）"
+                        ok = false
+                    else
+                        e.onSet, e.onNone, e.branch = set, none, true
+                        local bset = evref0.ev.match.buffSet
+                        local any = none
+                        for id in pairs(set) do if (bset[id]) then any = true end end
+                        if (not any) then
+                            T.planWarn[#T.planWarn + 1] = e.id..": onBuff のバフが、イベント "..tostring(e.event)..
+                                " で照合するバフにありません（このエントリは使われません）"
+                        end
+                    end
+                    e.disabled = not ok
+                elseif (e.onAction ~= nil) then
                     local set = RTL_TL_IsNumList(e.onAction) and RTL_TL_ActionSet(e.onAction) or nil
                     if (not set) then
                         T.planWarn[#T.planWarn + 1] = e.id..": onAction は ID か { ID, ... } で書いてください（条件なしで使います）"
                     else
-                        e.onSet = set
+                        e.onSet, e.branch = set, true
                         local evref = T.events[e.event]
                         local aset = evref and evref.ev.match and evref.ev.match.actionSet
                         if (aset) then
@@ -2950,6 +3209,7 @@ function RTL_TL_Reload(mapid, fileName)
     T.mapid = mapid
     T.job = Player and Player.job
     T.tgState, T.hpLast, T.cidOf, T.preCasts, T.preDropMs = {}, {}, {}, {}, nil
+    T.present = {}
     RTL_TL_LoadTimeline(mapid, fileName)
     RTL_TL_LoadPlan()
     -- プラン編集のタイムライン・プランの一覧も作り直す（タイムラインを足した・消したとき。v0.6.9）
@@ -2965,6 +3225,13 @@ end
 -- イベントの表示名：events の name が仮名（「38383 #1」）なら、技名（タイムラインの actions ＞ names/actions.lua）に置き換える
 function RTL_TL_EventLabel(ev)
     local name = ev.name or ev.id
+    -- デバフの分岐の仮名（v0.7.7）「buff 3410/3411 #1」→「自分のデバフ 名前/名前 #1」
+    local bl, bk = tostring(name):match("^buff ([%d/]+) #(%d+)$")
+    if (bl) then
+        local parts = {}
+        for x in bl:gmatch("%d+") do parts[#parts + 1] = RTL_TL_BuffName(tonumber(x)) end
+        return "自分のデバフ "..table.concat(parts, "/").." #"..bk
+    end
     local num, k = tostring(name):match("^(%d+) #(%d+)$")
     if (num) then
         local a = tonumber(num)
@@ -3106,6 +3373,8 @@ function RTL_TL_StartPull(now, opt)
         file = dir.."\\"..stamp.."_dryrun.csv",
         rows = {}, counts = {}, lastCast = {}, phases = {}, entered = {}, cur = nil,
         matches = {}, nomatch = {}, syncsDone = {}, entries = {}, locks = {}, hitIds = {}, sounds = {},
+        trigN = {}, buffSeen = {},     -- v0.7.0：きっかけの回数・バフ
+        comp = {}, hpSubDone = {}, compN = 0,   -- v0.7.6：any・all の途中の状態
         savedMs = now, stats = { matched = 0, absSum = 0, absMax = 0, syncs = 0, syncSkip = 0, nomatch = 0, dry = {} },
     }
     pull.ex = RTL_EX_NewPull(dir, stamp)
@@ -3384,6 +3653,15 @@ function RTL_TL_HandleCast(entityID, cid, spell, castMax, ms)
             RTL_TL_EnterPhase(ph, ms, "cast_start "..spell.." #"..n)
         end
     end
+    -- any・all の中の cast_start（v0.7.6）
+    local cs = T.compSubs and T.compSubs.cast_start
+    if (cs) then
+        for _, sub in ipairs(cs) do
+            if (RTL_TL_TriggerMatchCast(sub, cid, spell, n)) then
+                RTL_TL_CompFire(sub, ms, "cast_start "..spell.." #"..n)
+            end
+        end
+    end
     local cur = pull.cur and pull.phases[pull.cur]
     if (not cur) then
         return
@@ -3397,24 +3675,251 @@ function RTL_TL_HandleCast(entityID, cid, spell, castMax, ms)
     for si, sy in ipairs(phDef.syncs) do
         local sk = phDef.id..":"..si
         if (not pull.syncsDone[sk] and RTL_TL_TriggerMatchCast(sy.on, cid, spell, n)) then
-            local clock = (ms - cur.startMs) / 1000
-            local diff = clock - sy.t
-            if (math.abs(diff) <= sy.window) then
-                pull.syncsDone[sk] = true
-                cur.startMs = ms - sy.t * 1000
-                cur.synced = true
-                pull.stats.syncs = pull.stats.syncs + 1
-                RTL_TL_Row("sync", { ms = ms, clock = clock, ref = phDef.id.."#"..si, action = spell,
-                    planned = sy.t, actual = clock, diff = -diff,
-                    detail = string.format("時計を %+.2f 秒合わせた", -diff) })
-                RTL_TL_Recent(string.format("[%s] 同期 %s #%d  %+.2f 秒", RTL_TL_FmtT(ms), phDef.id, si, -diff))
-            elseif (not pull.syncsDone[sk.."skip"..n]) then
-                pull.syncsDone[sk.."skip"..n] = true
-                pull.stats.syncSkip = pull.stats.syncSkip + 1
-                RTL_TL_Row("sync_skip", { ms = ms, clock = clock, ref = phDef.id.."#"..si, action = spell,
-                    planned = sy.t, actual = clock, diff = -diff, detail = "window の外なので合わせない" })
+            RTL_TL_SyncOne(pull, cur, phDef, si, sy, ms, spell, n)
+        end
+    end
+end
+
+-- 同期点 1 つで時計を合わせる（v0.7.0 で切り出した。cast_start とほかの種類で共通）
+--   n：何回目か（window の外のときの sync_skip の行を、同じ回で 1 回だけ書くため）
+function RTL_TL_SyncOne(pull, cur, phDef, si, sy, ms, action, n)
+    local sk = phDef.id..":"..si
+    local clock = (ms - cur.startMs) / 1000
+    local diff = clock - sy.t
+    if (math.abs(diff) <= sy.window) then
+        pull.syncsDone[sk] = true
+        cur.startMs = ms - sy.t * 1000
+        cur.synced = true
+        pull.stats.syncs = pull.stats.syncs + 1
+        RTL_TL_Row("sync", { ms = ms, clock = clock, ref = phDef.id.."#"..si, action = action,
+            planned = sy.t, actual = clock, diff = -diff,
+            detail = string.format("時計を %+.2f 秒合わせた", -diff)..((sy.on.type ~= "cast_start") and (" / "..sy.on.type) or "") })
+        RTL_TL_Recent(string.format("[%s] 同期 %s #%d  %+.2f 秒", RTL_TL_FmtT(ms), phDef.id, si, -diff))
+    elseif (not pull.syncsDone[sk.."skip"..tostring(n)]) then
+        pull.syncsDone[sk.."skip"..tostring(n)] = true
+        pull.stats.syncSkip = pull.stats.syncSkip + 1
+        RTL_TL_Row("sync_skip", { ms = ms, clock = clock, ref = phDef.id.."#"..si, action = action,
+            planned = sy.t, actual = clock, diff = -diff, detail = "window の外なので合わせない" })
+    end
+end
+
+-- ---------------------------------------------------------------------
+-- きっかけ・同期点の v0.7.0 の種類（cast_end・buff_gain・map_effect・entity_appear・entity_disappear）
+--   ev = { type, cid, action, n（cast_end だけ：同じ contentid・アクションの何回目か）, label, ... }
+--   1. このタイムラインの同じ種類のきっかけ（フェーズのきっかけと同期点の on）を全部見て、条件に合ったものの回数を数える
+--      （count = "trig" の種類は、きっかけごとに「条件に合った回数」を nth にする）
+--   2. まだ入っていないフェーズのきっかけ → 3. 今のフェーズの同期点（cast_start と同じ順）
+-- ---------------------------------------------------------------------
+
+-- nth 以外の条件が合うか
+function RTL_TL_TrigBase(tr, ev)
+    if (tr.type ~= ev.type) then
+        return false
+    end
+    local T = RTL.tl
+    if (tr.entity ~= nil and T.entityCid[tr.entity] ~= ev.cid) then
+        return false
+    end
+    local t = ev.type
+    if (t == "cast_end") then
+        return tr.actionSet ~= nil and tr.actionSet[ev.action] == true
+    end
+    if (t == "targetable") then
+        return (tr.state ~= false) == ev.state
+    end
+    if (t == "buff_gain") then
+        if (not (tr.buffSet and tr.buffSet[ev.buff])) then
+            return false
+        end
+        local on = tr.on or "self"
+        if (on == "self") then return ev.holder == (Player and Player.id) end
+        if (on == "party") then return ev.party == true end
+        if (RTL.TL_POSSET[on]) then return ev.pos == on end
+        return T.entityCid[on] ~= nil and T.entityCid[on] == ev.cid
+    end
+    if (t == "map_effect") then
+        return tr.a == ev.a and (tr.b == nil or tr.b == ev.b) and (tr.c == nil or tr.c == ev.c)
+    end
+    return true    -- entity_appear / entity_disappear（entity だけ）
+end
+
+function RTL_TL_TrigEvent(ev, ms)
+    local T = RTL.tl
+    local pull = T.pull
+    if (not pull or not T.timeline or not T.trigs) then
+        return
+    end
+    local list = T.trigs[ev.type]
+    if (not list) then
+        return
+    end
+    local def = RTL.TL_TRIG[ev.type] or {}
+    pull.trigN = pull.trigN or {}
+    local hits, any = {}, false
+    for _, tr in ipairs(list) do
+        if (RTL_TL_TrigBase(tr, ev)) then
+            local n = ev.n
+            if (def.count == "trig") then
+                n = (pull.trigN[tr] or 0) + 1
+                pull.trigN[tr] = n
+            end
+            if (tr.nth == nil or tr.nth == n) then
+                hits[tr] = n or 1
+                any = true
+                if (T.compOf and T.compOf[tr]) then      -- any・all の中のきっかけ（v0.7.6）
+                    RTL_TL_CompFire(tr, ms, tostring(ev.label).." #"..tostring(n or 1))
+                end
             end
         end
+    end
+    if (not any) then
+        return
+    end
+    -- フェーズのきっかけ（まだ入っていないフェーズだけ）
+    for _, ph in ipairs(T.timeline.phases) do
+        if (not pull.phases[ph.id] and hits[ph.trigger]) then
+            RTL_TL_EnterPhase(ph, ms, tostring(ev.label).." #"..hits[ph.trigger])
+        end
+    end
+    -- 同期点（今のフェーズのもの）
+    local cur = pull.cur and pull.phases[pull.cur]
+    if (not cur) then
+        return
+    end
+    local phDef = cur.def
+    for si, sy in ipairs(phDef.syncs) do
+        local n = hits[sy.on]
+        if (n and not pull.syncsDone[phDef.id..":"..si]) then
+            RTL_TL_SyncOne(pull, cur, phDef, si, sy, ms, ev.action, n)
+        end
+    end
+end
+
+-- 敵の詠唱完了・即時アクション（Argus.registerOnEntityCast。パーティ以外）：cast_end
+function RTL_TL_OnCastEnd(entityID, spellID, ms)
+    local T = RTL.tl
+    local cid = T.cidOf[entityID]
+    if (cid == nil) then
+        local e = EntityList:Get(entityID)
+        cid = (e and e.contentid) or false
+        if (e) then T.cidOf[entityID] = cid end
+    end
+    if (not cid or not T.cidSet[cid]) then
+        return
+    end
+    local pull = T.pull
+    local key = "ce:"..cid..":"..spellID
+    local n = (pull.counts[key] or 0) + 1
+    pull.counts[key] = n
+    RTL_TL_TrigEvent({ type = "cast_end", cid = cid, action = spellID, n = n, label = "cast_end "..spellID }, ms)
+end
+
+-- マップエフェクト（Argus.registerOnMapEffect の 3 つの数：番号, 状態1, 状態2。記録ログの v1・v2 と同じ）：map_effect
+function RTL_TL_OnMapEffect(a, b, c)
+    local T = RTL.tl
+    if (not RTL_TL_Enabled() or not T.pull or not T.trigs or not T.trigs.map_effect) then
+        return
+    end
+    a, b, c = tonumber(a), tonumber(b), tonumber(c)
+    RTL_TL_TrigEvent({ type = "map_effect", a = a, b = b, c = c, action = a,
+        label = "map_effect "..tostring(a).." "..tostring(b).."/"..tostring(c) }, RTL_Now())
+end
+
+-- 出現・消滅（走査で見えた entities の敵）：entity_appear / entity_disappear
+--   seen：今回見えた [entity_id] = contentid。戦闘の外でも覚えておき、戦闘中に新しく見えた・見えなくなったものだけを知らせる
+function RTL_TL_ScanPresence(seen, now)
+    local T = RTL.tl
+    local P = T.present or {}
+    T.present = P
+    local pull = T.pull
+    for id, cid in pairs(seen) do
+        local r = P[id]
+        if (not r) then
+            P[id] = { cid = cid, miss = 0 }
+            if (pull) then
+                RTL_TL_TrigEvent({ type = "entity_appear", cid = cid, id = id,
+                    label = "entity_appear "..tostring(cid).." ("..tostring(id)..")" }, now)
+            end
+        else
+            r.miss, r.missMs = 0, nil
+        end
+    end
+    for id, r in pairs(P) do
+        if (not seen[id]) then
+            r.miss = r.miss + 1
+            if (r.miss == 1) then r.missMs = now end
+            if (r.miss >= RTL.TL.goneScans) then
+                P[id] = nil
+                if (pull) then
+                    RTL_TL_TrigEvent({ type = "entity_disappear", cid = r.cid, id = id,
+                        label = "entity_disappear "..tostring(r.cid).." ("..tostring(id)..")" }, r.missMs or now)
+                end
+            end
+        end
+    end
+end
+
+-- バフが付いた（走査。きっかけ buff_gain の on に要る人だけ見る）：buff_gain
+--   プルの最初に見たときに付いていたものは数えない（付いたときだけ）
+function RTL_TL_ScanBuffs(now)
+    local T = RTL.tl
+    local pull = T.pull
+    local need = { self = (T.buffEvents == true), party = false, cids = {} }   -- デバフの分岐は自分を見る（v0.7.7）
+    for _, tr in ipairs((T.trigs and T.trigs.buff_gain) or {}) do
+        local on = tr.on or "self"
+        if (on == "self") then
+            need.self = true
+        elseif (on == "party" or RTL.TL_POSSET[on]) then
+            need.party = true
+        elseif (T.entityCid[on]) then
+            need.cids[T.entityCid[on]] = true
+        end
+    end
+    local holders = {}
+    if (need.self or need.party) then
+        holders[Player.id] = EntityList:Get(Player.id) or Player
+    end
+    if (need.party) then
+        for _, m in ipairs(RTL_POS_Members(now)) do
+            if (not m.self and type(m.id) == "number" and m.id ~= 0) then
+                local e = EntityList:Get(m.id)
+                if (e) then holders[m.id] = e end
+            end
+        end
+    end
+    for cid in pairs(need.cids) do
+        local el = EntityList("contentid="..cid)
+        if (el) then
+            for id, e in pairs(el) do holders[id] = e end
+        end
+    end
+    pull.buffSeen = pull.buffSeen or {}
+    local seenB = pull.buffSeen
+    for id, e in pairs(holders) do
+        local cur = {}
+        if (type(e.buffs) == "table") then
+            for _, b in pairs(e.buffs) do
+                if (type(b) == "table" and type(b.id) == "number" and b.id ~= 0) then
+                    cur[b.id] = tonumber(b.duration) or 0       -- 残り秒数（v0.7.7：デバフの分岐の「切れる時」）
+                end
+            end
+        end
+        local old = seenB[id]
+        if (old) then
+            for bid, dur in pairs(cur) do
+                if (not old[bid]) then
+                    local isParty = (id == Player.id) or (RTL.partySet[id] == true)
+                    local pos = RTL_POS_PosOfId(id)
+                    RTL_TL_TrigEvent({ type = "buff_gain", buff = bid, action = bid, holder = id, cid = e.contentid,
+                        party = isParty, pos = pos,
+                        label = "buff_gain "..bid.." ("..((id == Player.id) and "self" or (pos or tostring(id)))..")" }, now)
+                    if (T.buffEvents and id == Player.id and T.pull == pull) then
+                        RTL_TL_MatchBuff(bid, dur, now)
+                    end
+                end
+            end
+        end
+        seenB[id] = cur
     end
 end
 
@@ -3454,6 +3959,60 @@ function RTL_TL_MatchEvent(pull, cur, phDef, cid, spell, castMax, ms, n)
     end
 end
 
+-- デバフの分岐（v0.7.7）：自分に付いたバフを、今のフェーズの match.buff のイベントに結びつける
+--   予定時刻 ± tolerance の中で、まだ照合していない（「なし」と決まっていない）一番近いもの。
+--   cast（着弾＝切れる時）は付いたときの残り秒数（取れなければタイムラインの cast）
+-- バフの名前として使えるか（空・ID の数字だけは名前ではない。v0.7.8）
+function RTL_BuffNameOk(id, n)
+    return type(n) == "string" and n:match("%S") ~= nil and n ~= tostring(id)
+end
+
+function RTL_TL_BuffName(id)
+    local tl = RTL.tl.timeline
+    local n = tl and tl.buffs and tl.buffs[id]
+    if (RTL_BuffNameOk(id, n)) then return n end
+    n = RTL.names.buffs and RTL.names.buffs[id]
+    if (RTL_BuffNameOk(id, n)) then return n end
+    return "#"..tostring(id)
+end
+
+function RTL_TL_MatchBuff(bid, dur, ms)
+    local T = RTL.tl
+    local pull = T.pull
+    local cur = pull and pull.cur and pull.phases[pull.cur]
+    if (not cur) then
+        return
+    end
+    local best, bestD, inSet = nil, nil, false
+    for _, ev in ipairs(cur.def.events) do
+        local mt = ev.match
+        if (mt and mt.isBuff and mt.buffSet[bid]) then
+            inSet = true
+            if (not pull.matches[ev.id] and not pull.nomatch[ev.id]) then
+                local d = (ms - (cur.startMs + ev.t * 1000)) / 1000
+                if (math.abs(d) <= ev.tolerance and (not bestD or math.abs(d) < math.abs(bestD))) then
+                    best, bestD = ev, d
+                end
+            end
+        end
+    end
+    if (best) then
+        pull.matches[best.id] = { ms = ms, cast = (type(dur) == "number" and dur > 0) and dur or best.cast,
+                                  diff = bestD, spell = bid, buff = true }
+        local st = pull.stats
+        st.matched = st.matched + 1
+        st.absSum = st.absSum + math.abs(bestD)
+        if (math.abs(bestD) > st.absMax) then st.absMax = math.abs(bestD) end
+        RTL_TL_Row("match", { ms = ms, ref = best.id, action = bid, planned = best.t, actual = (ms - cur.startMs) / 1000,
+            diff = bestD, detail = RTL_TL_EventLabel(best).." / 自分に "..RTL_TL_BuffName(bid)..
+                string.format("（残り %.1f 秒）", tonumber(dur) or 0) })
+        RTL_TL_Recent(string.format("[%s] デバフ %s（%s）", RTL_TL_FmtT(ms), RTL_TL_BuffName(bid), RTL_TL_EventLabel(best)))
+    elseif (inSet) then
+        RTL_TL_Row("cast", { ms = ms, ref = "self", action = bid,
+            detail = "自分に "..RTL_TL_BuffName(bid).."：照合するイベントなし（時刻の外か照合済み）" })
+    end
+end
+
 -- 自分・パーティのアクション（Argus.registerOnEntityCast から）
 function RTL_TL_OnCast(entityID, spellID)
     local T = RTL.tl
@@ -3465,6 +4024,10 @@ function RTL_TL_OnCast(entityID, spellID)
     if (not T.pull and RTL.partySet[entityID]) then
         T.partyAct = { ms = now, id = entityID, spell = spellID }
         RTL_Safe("TL_NoteParty", RTL_TL_NotePartyAct, entityID, spellID, now)
+    end
+    -- 敵の詠唱完了・即時アクション（v0.7.0：きっかけ cast_end があるときだけ）
+    if (T.pull and T.trigs and T.trigs.cast_end and not RTL.partySet[entityID] and not (Player and entityID == Player.id)) then
+        RTL_Safe("TL_CastEnd", RTL_TL_OnCastEnd, entityID, spellID, now)
     end
 end
 
@@ -3574,10 +4137,12 @@ function RTL_TL_Scan(now)
     local T = RTL.tl
     local pull = T.pull
     local handTo, handWhy = nil, nil
+    local seen = T.needPresence and {} or nil     -- 出現・消滅（v0.7.0）
     for cid in pairs(T.cidSet) do
         local el = EntityList("contentid="..cid)
         if (el) then
             for id, e in pairs(el) do
+                if (seen) then seen[id] = cid end
                 -- ターゲット可否
                 local tg = (e.targetable == true)
                 local old = T.tgState[id]
@@ -3610,6 +4175,12 @@ function RTL_TL_Scan(now)
     if (T.preDropMs and not pull and now - T.preDropMs > 30000) then
         T.preDropMs, T.preDropCid = nil, nil
     end
+    if (seen) then
+        RTL_TL_ScanPresence(seen, now)
+    end
+    if (pull and ((T.trigs and T.trigs.buff_gain) or T.buffEvents) and T.pull == pull) then
+        RTL_TL_ScanBuffs(now)
+    end
     if (handTo) then
         RTL_TL_Handoff(handTo, now, handWhy)
         return
@@ -3633,6 +4204,57 @@ function RTL_TL_OnTargetable(cid, id, tg, now)
             RTL_TL_EnterPhase(ph, now, "targetable "..tostring(tg).." #"..n.." ("..tostring(id)..")")
         end
     end
+    -- any・all の中の targetable（v0.7.6）
+    local ts = T.compSubs and T.compSubs.targetable
+    if (ts) then
+        for _, sub in ipairs(ts) do
+            if (T.entityCid[sub.entity] == cid and (sub.state ~= false) == tg and (sub.nth == nil or sub.nth == n)) then
+                RTL_TL_CompFire(sub, now, "targetable "..tostring(tg).." #"..n)
+            end
+        end
+    end
+    -- 同期点（v0.7.0）：今のフェーズの targetable の同期点
+    local cur = pull.cur and pull.phases[pull.cur]
+    if (cur) then
+        local ev = { type = "targetable", cid = cid, state = tg }
+        for si, sy in ipairs(cur.def.syncs) do
+            if (sy.on.type == "targetable" and not pull.syncsDone[cur.def.id..":"..si] and RTL_TL_TrigBase(sy.on, ev)
+                and (sy.on.nth == nil or sy.on.nth == n)) then
+                RTL_TL_SyncOne(pull, cur, cur.def, si, sy, now, nil, n)
+            end
+        end
+    end
+end
+
+-- hp_below のきっかけが満たされているか（v0.7.6 で切り出した。フェーズのきっかけと any・all の中で共通）
+function RTL_TL_HpBelow(tr)
+    local ents = RTL_TL_Select(tr.entity)
+    if (#ents == 0) then
+        return false
+    end
+    local mode = tr.mode or "any"
+    local function below(cur, mx, pct)
+        if (tr.value) then return cur <= tr.value end
+        return pct <= tr.percent
+    end
+    if (mode == "sum") then
+        local c, m = 0, 0
+        for _, e in ipairs(ents) do
+            c = c + (e.hp.current or 0)
+            m = m + (e.hp.max or 0)
+        end
+        return m > 0 and below(c, m, c * 100 / m)
+    end
+    local all, any = true, false
+    for _, e in ipairs(ents) do
+        local h = e.hp
+        local b = h and h.max and h.max > 0 and below(h.current, h.max, h.current * 100 / h.max)
+        if (b) then any = true else all = false end
+    end
+    if (mode == "all") then
+        return all
+    end
+    return any
 end
 
 function RTL_TL_CheckHp(now)
@@ -3640,35 +4262,64 @@ function RTL_TL_CheckHp(now)
     local pull = T.pull
     for _, ph in ipairs(T.timeline.phases) do
         local tr = ph.trigger
-        if (not pull.phases[ph.id] and tr.type == "hp_below") then
-            local ents = RTL_TL_Select(tr.entity)
-            if (#ents > 0) then
-                local fire = false
-                local mode = tr.mode or "any"
-                local function below(cur, mx, pct)
-                    if (tr.value) then return cur <= tr.value end
-                    return pct <= tr.percent
-                end
-                if (mode == "sum") then
-                    local c, m = 0, 0
-                    for _, e in ipairs(ents) do
-                        c = c + (e.hp.current or 0)
-                        m = m + (e.hp.max or 0)
-                    end
-                    fire = m > 0 and below(c, m, c * 100 / m)
-                else
-                    local all, any = true, false
-                    for _, e in ipairs(ents) do
-                        local h = e.hp
-                        local b = h and h.max and h.max > 0 and below(h.current, h.max, h.current * 100 / h.max)
-                        if (b) then any = true else all = false end
-                    end
-                    fire = (mode == "all") and all or any
-                end
-                if (fire) then
-                    RTL_TL_EnterPhase(ph, now, "hp_below "..tostring(tr.percent or tr.value))
-                end
+        if (not pull.phases[ph.id] and tr.type == "hp_below" and RTL_TL_HpBelow(tr)) then
+            RTL_TL_EnterPhase(ph, now, "hp_below "..tostring(tr.percent or tr.value))
+        end
+    end
+    -- any・all の中の hp_below（v0.7.6。1 プルで 1 回だけ）
+    local hs = T.compSubs and T.compSubs.hp_below
+    if (hs) then
+        pull.hpSubDone = pull.hpSubDone or {}
+        for _, sub in ipairs(hs) do
+            if (not pull.hpSubDone[sub] and RTL_TL_HpBelow(sub)) then
+                pull.hpSubDone[sub] = true
+                RTL_TL_CompFire(sub, now, "hp_below "..tostring(sub.percent or sub.value))
             end
+        end
+    end
+end
+
+-- 複合のきっかけ any・all（v0.7.6）：中のきっかけ sub が来たとき
+--   any：そのまま入る。all：中のきっかけが全部来たら（within 秒があれば、その中にそろったときだけ。古いものは捨てる）入る。
+--   入ったら途中の状態は空にする（同期点がまだ今のフェーズでなかったときは、またそろえば合わせる）
+function RTL_TL_CompFire(sub, ms, label)
+    local T = RTL.tl
+    local pull = T.pull
+    local comp = T.compOf and T.compOf[sub]
+    if (not pull or not comp) then
+        return
+    end
+    pull.comp = pull.comp or {}
+    local st = pull.comp[comp]
+    if (not st) then
+        st = { got = {} }
+        pull.comp[comp] = st
+    end
+    if (comp.type == "all") then
+        st.got[sub] = ms
+        if (comp.within) then
+            for s, g in pairs(st.got) do
+                if (ms - g > comp.within * 1000) then st.got[s] = nil end
+            end
+        end
+        for _, s in ipairs(comp.subs) do
+            if (not st.got[s]) then
+                return
+            end
+        end
+    end
+    st.got = {}
+    local why = comp.type..": "..tostring(label)
+    local ph = T.compPhase and T.compPhase[comp]
+    if (ph and not pull.phases[ph.id]) then
+        RTL_TL_EnterPhase(ph, ms, why)
+    end
+    local sy = T.compSync and T.compSync[comp]
+    if (sy and not comp.noSync) then
+        local cur = pull.cur and pull.phases[pull.cur]
+        if (cur and cur.def == sy.ph and not pull.syncsDone[sy.ph.id..":"..sy.si]) then
+            pull.compN = (pull.compN or 0) + 1
+            RTL_TL_SyncOne(pull, cur, cur.def, sy.si, sy.sy, ms, nil, "c"..pull.compN)
         end
     end
 end
@@ -3689,7 +4340,12 @@ function RTL_TL_ResolveEntity(spec)
     if (type(spec) == "string" and T.entityCid[spec]) then
         return RTL_TL_Select(spec)
     end
-    return {}   -- ポジション指定の味方は、まだ割り当て表がない
+    -- ポジション指定の味方（v0.7.0。ポジションの画面の割り当て）
+    if (type(spec) == "string" and RTL.TL_POSSET[spec]) then
+        local e, why, text = RTL_POS_Entity(spec)
+        return e and { e } or {}, why, text
+    end
+    return {}
 end
 
 function RTL_TL_TargetOf(entry)
@@ -3697,7 +4353,10 @@ function RTL_TL_TargetOf(entry)
     if (tg.type == "self") then return RTL_TL_ResolveEntity("self"), "自分" end
     if (tg.type == "target") then return RTL_TL_ResolveEntity("target"), "ターゲット" end
     if (tg.type == "entity") then return RTL_TL_ResolveEntity(tg.key), tostring(tg.key) end
-    if (tg.type == "position") then return {}, "ポジション "..tostring(tg.pos) end
+    if (tg.type == "position") then
+        local ents, why, text = RTL_TL_ResolveEntity(tostring(tg.pos))
+        return ents, text or ("ポジション "..tostring(tg.pos)), why
+    end
     return {}, tostring(tg.type)
 end
 
@@ -3747,8 +4406,11 @@ function RTL_TL_Judge(rt, now, execMs)
     if (Player.alive == false) then
         return RTL_TL_Finish(rt, now, "何もしない（戦闘不能）", "", execMs)
     end
-    local ents, tname = RTL_TL_TargetOf(e)
+    local ents, tname, twhy = RTL_TL_TargetOf(e)
     if (#ents == 0) then
+        if (twhy == "dead") then      -- ポジション指定の味方が戦闘不能（v0.7.0）
+            return RTL_TL_Finish(rt, now, "未実行：対象が戦闘不能", tname, execMs)
+        end
         return RTL_TL_Finish(rt, now, "未実行：対象なし", tname, execMs)
     end
     -- 1・2. 効果がすでに出ている
@@ -3815,7 +4477,7 @@ function RTL_TL_RunEntries(now)
         if (rt.phase == pull.cur and (rt.status == "wait" or rt.status == "retry")) then
             local execMs = RTL_TL_ExecMs(rt)
             if (execMs and now >= execMs) then
-                if (rt.entry.onSet and rt.status == "wait") then
+                if (rt.entry.branch and rt.status == "wait") then
                     RTL_TL_JudgeBranch(rt, now, execMs)
                 else
                     RTL_TL_Judge(rt, now, execMs)
@@ -3826,18 +4488,25 @@ function RTL_TL_RunEntries(now)
 end
 
 -- 分岐の条件（v0.6.8）：onAction のあるエントリ。照合したアクションで、使うか決める。まだ照合していなければ待つ
+--   v0.7.7：デバフの分岐（onBuff）。照合したデバフで決める。"none" は予定＋tolerance を過ぎても付かなかったとき
 function RTL_TL_JudgeBranch(rt, now, execMs)
     local pull = RTL.tl.pull
     local m = pull.matches[rt.ev.id]
+    local isBuff = rt.ev.match and rt.ev.match.isBuff
+    local function nm(id)
+        return isBuff and RTL_TL_BuffName(id) or tostring(id)
+    end
     local function ids()
         local l = {}
-        for id in pairs(rt.entry.onSet) do l[#l + 1] = id end
+        for id in pairs(rt.entry.onSet or {}) do l[#l + 1] = id end
         table.sort(l)
+        for i, id in ipairs(l) do l[i] = nm(id) end
+        if (rt.entry.onNone) then l[#l + 1] = "なし" end
         return table.concat(l, "/")
     end
     if (m) then
-        if (not rt.entry.onSet[m.spell]) then
-            return RTL_TL_Finish(rt, now, "対象外（別の分岐）", "来た "..tostring(m.spell).." / 条件 "..ids(), execMs)
+        if (not (rt.entry.onSet and rt.entry.onSet[m.spell])) then
+            return RTL_TL_Finish(rt, now, "対象外（別の分岐）", "来た "..nm(m.spell).." / 条件 "..ids(), execMs)
         end
         local at = execMs
         if (rt.waitMatch) then
@@ -3848,6 +4517,19 @@ function RTL_TL_JudgeBranch(rt, now, execMs)
         return RTL_TL_Judge(rt, now, at)
     end
     if (pull.nomatch[rt.ev.id]) then
+        if (isBuff) then
+            if (rt.entry.onNone) then
+                -- 「なし」：どれも付かないと決まった時刻（予定＋tolerance）から遅れを数える
+                local nmMs = (type(pull.nomatch[rt.ev.id]) == "number") and pull.nomatch[rt.ev.id] or now
+                local at = math.max(execMs, nmMs)
+                if (at > execMs) then
+                    rt.waitNote = string.format("分岐（なし）が決まるのを待った（%.1f 秒）", (at - execMs) / 1000)
+                end
+                rt.branchOk = true
+                return RTL_TL_Judge(rt, now, at)
+            end
+            return RTL_TL_Finish(rt, now, "対象外（別の分岐）", "どれも付かなかった / 条件 "..ids(), execMs)
+        end
         return RTL_TL_Finish(rt, now, "未実行：分岐が分からない（未照合）", "条件 "..ids(), execMs)
     end
     if (not rt.waitMatch) then
@@ -3868,9 +4550,16 @@ function RTL_TL_CheckNoMatch(now)
         if (ev.match and not pull.matches[ev.id] and not pull.nomatch[ev.id]) then
             local pred = cur.startMs + ev.t * 1000
             if (now > pred + ev.tolerance * 1000) then
-                pull.nomatch[ev.id] = true
-                pull.stats.nomatch = pull.stats.nomatch + 1
-                RTL_TL_Row("nomatch", { ms = now, ref = ev.id, planned = ev.t, detail = RTL_TL_EventLabel(ev) })
+                pull.nomatch[ev.id] = now      -- 決まった時刻（v0.7.7：デバフの分岐の「なし」の基準）
+                if (ev.match.isBuff) then
+                    -- デバフの分岐：どれも付かなかった＝分岐「なし」（未照合には数えない）
+                    pull.stats.buffNone = (pull.stats.buffNone or 0) + 1
+                    RTL_TL_Row("nomatch", { ms = now, ref = ev.id, planned = ev.t, result = "なし",
+                        detail = RTL_TL_EventLabel(ev).." / 自分にどれも付かなかった（分岐「なし」）" })
+                else
+                    pull.stats.nomatch = pull.stats.nomatch + 1
+                    RTL_TL_Row("nomatch", { ms = now, ref = ev.id, planned = ev.t, detail = RTL_TL_EventLabel(ev) })
+                end
             end
         end
     end
@@ -4212,7 +4901,7 @@ function RTL_EX_Try(rt, now, execMs, act, ents, cdinfo)
     local rdT, rdS = nil, nil
     pcall(function() rdT = act:IsReady(tid) end)
     local useTid, tnote = tid, ""
-    if (not rdT and tid ~= Player.id) then
+    if (not rdT and tid ~= Player.id and e.target.type ~= "position") then   -- 味方が対象のときは自分に替えない（v0.7.0）
         pcall(function() rdS = act:IsReady(Player.id) end)
         if (rdS) then
             useTid, tnote = Player.id, "（対象には使えないので自分に）"
@@ -4403,6 +5092,7 @@ function RTL_TL_Tick()
         RTL_TL_LoadPlan()
     end
     RTL_Safe("SND_Tick", RTL_SND_Tick, now)
+    RTL_Safe("POS_Tick", RTL_POS_Tick, now)
     if (not RTL_TL_Enabled() or not T.timeline) then
         if (T.pull) then
             RTL_TL_EndPull(now, "stopped")
@@ -4622,9 +5312,17 @@ function RTL_TL_DrawBody()
         end
         local pick = RTL_UI_Segmented("pos", items, RTL.settings.position)
         if (pick) then
-            RTL.settings.position = (RTL.settings.position == pick) and nil or pick
+            -- 押し直すと外れる（v0.7.0 で直した：「and nil or」では外れなかった）。手で押すと「表で自動」は切れる（v0.7.5）
+            RTL_POS_SetSelf(pick)
+        end
+        GUI:SameLine(0, 8)
+        RTL_POS_AutoToggle("dry")
+        GUI:SameLine(0, 4)
+        RTL_POS_MyPosBadge()
+        GUI:SameLine(0, 8)
+        if (RTL_UI_Button("味方##posopen", RTL.pos.open and "primary" or nil, true)) then   -- v0.7.0
+            RTL.pos.open = not RTL.pos.open
             RTL_SaveSettings()
-            RTL_TL_ChangePlan()
         end
         RTL_UI_Title("プラン")
         GUI:SameLine()
@@ -4639,7 +5337,7 @@ function RTL_TL_DrawBody()
         elseif (T.planErr) then
             RTL_UI_Text(tostring(T.planFile).." 読めません: "..T.planErr, "error")
         else
-            RTL_UI_Muted("なし（"..RTL_TL_JobName().."_"..tostring(RTL.settings.position or "ANY")..".lua -> "..RTL_TL_JobName().."_ANY.lua）")
+            RTL_UI_Muted("なし（"..RTL_TL_JobName().."_"..tostring(T.planPos or "ANY")..".lua -> "..RTL_TL_JobName().."_ANY.lua）")
         end
         for _, w in ipairs(T.planWarn) do
             RTL_UI_Text("注意: "..w, "warning")
@@ -4881,6 +5579,27 @@ end
 --   分岐は、照合前は「A / B」、照合したら実際の技名。役割名の分岐は「役割名（A / B）」
 function RTL_TV_EventName(ev, m)
     local name = tostring(ev.name or ev.id)
+    -- デバフの分岐（v0.7.7）：照合前は「自分：A / B / C」、付いたらそのデバフ、どれも付かなければ「なし」
+    if (ev.match and ev.match.isBuff) then
+        local pull = RTL.tl.pull
+        local none = pull and pull.nomatch and pull.nomatch[ev.id]
+        local tech
+        if (m and m.spell) then
+            tech = RTL_TL_BuffName(m.spell)
+        elseif (none) then
+            tech = "なし"
+        else
+            local l = (type(ev.match.buff) == "table") and ev.match.buff or { ev.match.buff }
+            local names = {}
+            for _, b in ipairs(l) do names[#names + 1] = RTL_TL_BuffName(b) end
+            tech = table.concat(names, " / ")
+        end
+        local isBranch = (not m) and (not none)
+        if (name:match("^buff [%d/]+ #%d+$")) then
+            return "自分："..tech, isBranch
+        end
+        return name.."（"..tech.."）", isBranch
+    end
     local prov = name:match("^[%d/%+]+ #%d+$") ~= nil
     local acts = ev.match and ev.match.action
     local list = (type(acts) == "table") and acts or (acts and { acts }) or {}
@@ -5069,7 +5788,7 @@ function RTL_TV_Build(now)
         local row = {
             label = table.concat(names, " + "), remain = remain, frac = math.max(0, math.min(1, frac)),
             color = RTL_TV_Color(remain), casting = casting, branch = branch, matched = matchedAny,
-            late = (not matchedAny) and now > g.st + 500 and g.items[1].ev.match ~= nil,
+            late = (not matchedAny) and now > g.st + 500 and g.items[1].ev.match ~= nil and not pull.nomatch[g.items[1].ev.id],
             ids = ids, own = {},
         }
         -- 自分のアクション・音
@@ -5161,13 +5880,13 @@ function RTL_TV_DrawBody()
         badgeW = badgeW + (RTL_UI_TextW(b[1]) or 0) + 18
     end
     local title = RTL_UI_Fit(view.title, math.max(40, w - badgeW - rightW - 12))
-    GUI:AddText(x, y, RTL_UI_U32("text"), title)
+    GUI:AddText(x, y, RTL_UI_U32("text"), RTL_UI_S(title))
     local bx = x + (RTL_UI_TextW(title) or 0) + 8
     for _, b in ipairs(badges) do
         bx = bx + RTL_UI_PillAt(bx, y, b[1], b[2]) + 6
     end
     if (right) then
-        GUI:AddText(x + w - rightW, y, RTL_UI_U32("muted"), right)
+        GUI:AddText(x + w - rightW, y, RTL_UI_U32("muted"), RTL_UI_S(right))
     end
     GUI:Dummy(w, lineH)
     if (view.state ~= "pull" or not view.phase) then
@@ -5197,12 +5916,12 @@ function RTL_TV_DrawRow(r, w, lineH)
         badgeW = badgeW + (RTL_UI_TextW(b[1]) or 0) + 18
     end
     local name = RTL_UI_Fit(r.label, math.max(40, w - secW - badgeW - 12))
-    GUI:AddText(x, y, RTL_UI_U32("text"), name)
+    GUI:AddText(x, y, RTL_UI_U32("text"), RTL_UI_S(name))
     local bx = x + (RTL_UI_TextW(name) or 0) + 8
     for _, b in ipairs(badges) do
         bx = bx + RTL_UI_PillAt(bx, y, b[1], b[2]) + 6
     end
-    GUI:AddText(x + w - secW, y, RTL_UI_U32(r.color), sec)
+    GUI:AddText(x + w - secW, y, RTL_UI_U32(r.color), RTL_UI_S(sec))
     local barH = RTL.TV.barH
     local by = y + lineH + 3
     RTL_UI_BarAt(x, by, w, barH, r.frac, r.color)
@@ -5220,10 +5939,10 @@ function RTL_TV_DrawRow(r, w, lineH)
         local bw = (RTL_UI_TextW(o.badge) or 0) + 12
         local remW = (rem ~= "") and ((RTL_UI_TextW(rem) or 0) + 8) or 0
         local lab = RTL_UI_Fit(label, math.max(30, w - 12 - bw - remW - 8))
-        GUI:AddText(ox, oy, RTL_UI_U32(tone), lab)
+        GUI:AddText(ox, oy, RTL_UI_U32(tone), RTL_UI_S(lab))
         local lx = ox + (RTL_UI_TextW(lab) or 0) + 8
         if (rem ~= "") then
-            GUI:AddText(lx, oy, RTL_UI_U32("muted"), rem)
+            GUI:AddText(lx, oy, RTL_UI_U32("muted"), RTL_UI_S(rem))
         end
         RTL_UI_PillAt(x + w - bw, oy, o.badge, o.tone)
         h = h + lineH + 4
@@ -5387,7 +6106,7 @@ RTL.PE = {
     topKeys     = { "format", "meta", "entries" },
     metaKeys    = { "mapid", "timeline", "timelineVersion", "job", "position" },
     entryLines  = { { "id", "event", "ref", "offset", "window" }, { "action", "target" } },
-    entryKeys   = { "satisfiedBy", "recentSec", "execute", "priority", "onAction", "sound", "condition", "note" },
+    entryKeys   = { "satisfiedBy", "recentSec", "execute", "priority", "onAction", "onBuff", "sound", "condition", "note" },
     decKeys     = { offset = true, window = true, recentSec = true },   -- 整数でも小数第 1 位で書く
     luaWords    = { ["and"] = 1, ["break"] = 1, ["do"] = 1, ["else"] = 1, ["elseif"] = 1, ["end"] = 1, ["false"] = 1,
                     ["for"] = 1, ["function"] = 1, ["goto"] = 1, ["if"] = 1, ["in"] = 1, ["local"] = 1, ["nil"] = 1,
@@ -5971,10 +6690,14 @@ end
 
 function RTL_PE_SetTarget(e, v)
     local old = (type(e.target) == "table") and e.target or { type = "self" }
-    local oldText = (old.type == "entity") and ("entity:"..tostring(old.key)) or tostring(old.type)
+    local oldText = (old.type == "entity") and ("entity:"..tostring(old.key))
+        or ((old.type == "position") and ("position:"..tostring(old.pos)) or tostring(old.type))
     local key = v:match("^entity:(.+)$")
+    local pos = v:match("^position:(.+)$")
     if (key) then
         e.target = { type = "entity", key = key }
+    elseif (pos) then
+        e.target = { type = "position", pos = pos }     -- v0.7.0
     else
         e.target = { type = v }
     end
@@ -6410,7 +7133,7 @@ function RTL_PE_NewPlanNames(m)
     local have = {}
     for _, f in ipairs(m.files or {}) do have[f] = true end
     local out = {}
-    local pos = RTL.settings.position
+    local pos = RTL_POS_MyPos()
     if (type(pos) == "string" and pos ~= "" and pos ~= "ANY") then
         out[#out + 1] = job.."_"..pos..".lua"
     end
@@ -6835,6 +7558,10 @@ function RTL_PE_DrawEntry(i, e, ev, tl)
         GUI:SameLine()
         RTL_UI_Badge("分岐 "..RTL_PE_OnActionText(e, tl), "accent")
     end
+    if (e.onBuff ~= nil) then
+        GUI:SameLine()
+        RTL_UI_Badge("デバフ "..RTL_PE_OnBuffText(e, tl), "accent")
+    end
     if (sel) then
         RTL_UI_Card("pe_edit", function() RTL_PE_DrawEditor(i, e, ev, tl) end, "primary")
     end
@@ -6911,13 +7638,23 @@ function RTL_PE_DrawEditor(i, e, ev, tl)
             items[#items + 1] = { "entity:"..k, tostring((type(en) == "table" and en.name) or k) }
         end
         local tg = (type(e.target) == "table") and e.target or { type = "self" }
-        local curT = (tg.type == "entity") and ("entity:"..tostring(tg.key)) or tostring(tg.type or "self")
-        local found = false
+        local curT = (tg.type == "entity") and ("entity:"..tostring(tg.key))
+            or ((tg.type == "position") and ("position:"..tostring(tg.pos)) or tostring(tg.type or "self"))
+        local found = (tg.type == "position" and RTL.TL_POSSET[tg.pos]) and true or false
         for _, it in ipairs(items) do if (it[1] == curT) then found = true end end
         if (not found) then items[#items + 1] = { curT, curT } end
         local pt = RTL_UI_Segmented("petgt", items, curT)
         if (pt ~= nil and pt ~= curT) then
             RTL_PE_SetTarget(e, pt)
+        end
+        -- 味方（v0.7.0。ポジションの画面で割り当てた人）
+        RTL_UI_Muted("味方")
+        GUI:SameLine()
+        local pitems = {}
+        for _, p in ipairs(RTL.TL.positions) do pitems[#pitems + 1] = { "position:"..p, p } end
+        local pp = RTL_UI_Segmented("petgp", pitems, curT)
+        if (pp ~= nil and pp ~= curT) then
+            RTL_PE_SetTarget(e, pp)
         end
     end
     RTL_UI_Muted("基準")
@@ -6935,8 +7672,8 @@ function RTL_PE_DrawEditor(i, e, ev, tl)
             RTL_PE_SetUse(e, pick)
         end
     end
-    -- 分岐（v0.6.8）：照合するアクションが 2 つ以上のイベントだけ
-    if (hasAct) then
+    -- 分岐（v0.6.8）：照合するアクションが 2 つ以上のイベントだけ。デバフの分岐（v0.7.7）は音だけのエントリにも
+    if (hasAct or RTL_PE_EventBuffs(ev)) then
         RTL_PE_DrawBranchRow(e, ev, tl)
     end
     -- 音
@@ -7007,7 +7744,75 @@ function RTL_PE_SetOnAction(e, v, tl)
     RTL_PE_Changed(e, "分岐 "..old.." -> "..((v ~= nil) and RTL_PE_OnActionText(e, tl) or "どれが来ても"))
 end
 
+-- デバフの分岐（v0.7.7）：onBuff（自分に付いたデバフがこれのときだけ使う。"none" はどれも付かなかったとき）
+function RTL_PE_EventBuffs(ev)
+    local mt = type(ev) == "table" and type(ev.match) == "table" and ev.match
+    if (not mt or mt.buff == nil) then
+        return nil
+    end
+    local l = (type(mt.buff) == "table") and mt.buff or { mt.buff }
+    local out = {}
+    for _, x in ipairs(l) do
+        if (type(x) == "number") then out[#out + 1] = x end
+    end
+    return out
+end
+
+function RTL_PE_BuffName(tl, b)
+    if (b == "none") then return "なし" end
+    local n = tl and type(tl.buffs) == "table" and tl.buffs[b]
+    if (RTL_BuffNameOk(b, n)) then return n end
+    n = RTL.names.buffs and RTL.names.buffs[b]
+    if (RTL_BuffNameOk(b, n)) then return n end
+    return tostring(b)
+end
+
+function RTL_PE_OnBuffText(e, tl)
+    local v = e.onBuff
+    local l = (type(v) == "table") and v or { v }
+    local parts = {}
+    for _, b in ipairs(l) do parts[#parts + 1] = RTL_PE_BuffName(tl, b) end
+    return table.concat(parts, "/")
+end
+
+function RTL_PE_DrawBuffBranchRow(e, ev, tl, buffs)
+    RTL_UI_Muted("デバフ")
+    GUI:SameLine()
+    local items = { { "", "どれでも" } }
+    for _, b in ipairs(buffs) do
+        items[#items + 1] = { tostring(b), RTL_PE_BuffName(tl, b).."のとき" }
+    end
+    items[#items + 1] = { "none", "なしのとき" }
+    local cur = ""
+    local v = e.onBuff
+    if (type(v) == "table" and #v == 1) then v = v[1] end
+    if (type(v) == "number" or v == "none") then
+        cur = tostring(v)
+    elseif (v ~= nil) then
+        cur = "multi"
+        items[#items + 1] = { "multi", RTL_PE_OnBuffText(e, tl).."のとき" }
+    end
+    local found = false
+    for _, it in ipairs(items) do if (it[1] == cur) then found = true end end
+    if (not found) then
+        items[#items + 1] = { cur, RTL_PE_OnBuffText(e, tl).."のとき" }
+    end
+    local pick = RTL_UI_Segmented("pebf", items, cur)
+    if (pick ~= nil and pick ~= cur and pick ~= "multi") then
+        local nv = nil
+        if (pick == "none") then nv = "none" elseif (pick ~= "") then nv = tonumber(pick) end
+        local old = (e.onBuff ~= nil) and RTL_PE_OnBuffText(e, tl) or "どれでも"
+        e.onBuff = nv
+        RTL_PE_Changed(e, "デバフ "..old.." -> "..((nv ~= nil) and RTL_PE_OnBuffText(e, tl) or "どれでも"))
+    end
+    RTL_UI_Muted("自分に付いたデバフで使うか決めます。「なし」は予定＋許容の秒数まで待ってから決めます")
+end
+
 function RTL_PE_DrawBranchRow(e, ev, tl)
+    local buffs = RTL_PE_EventBuffs(ev)
+    if (buffs) then
+        return RTL_PE_DrawBuffBranchRow(e, ev, tl, buffs)
+    end
     local acts = RTL_PE_EventActs(ev)
     if (#acts < 2 and e.onAction == nil) then
         return
@@ -7130,6 +7935,875 @@ function RTL_PE_DrawPicker(cur, pk, onPick)
     if (RTL_UI_Button("一覧をログに書く##pedump", nil, true)) then
         RTL_PE_DumpActions()
     end
+end
+
+-- =====================================================================
+-- ポジション（v0.7.0。v0.7.3 でジョブのアイコンを並べる形に。設計書 5.2）：味方の MT〜D4 の割り当てと、プランの対象「ポジション指定の味方」
+--
+--   ポジションの表（v0.7.3。ユーザーの要望）：ポジションごとにジョブを何個でも置ける（例 ST = PLD・WAR・GNB）。
+--     1 つのジョブは 1 つのポジションにだけ。同じポジションの中は左ほど優先（パーティにそのポジションのジョブが 2 人いたら左の方）。
+--     画面：ジョブのアイコン（icon\job\<略号>.png）をマウスでドラッグして、ポジションの行・「未割り当て」に置く。右クリックで外す
+--   パーティ一覧：EntityList.myparty の各メンバーを EntityList:Get(id) で取り直す（JobPriorityManager・ffxivminion と同じ）。
+--     自分は Player。いないメンバー（別のエリア・遠い）は一覧の名前・ジョブだけで出す
+--   割り当ての決め方（毎回この順で作り直す）
+--     1. 自分：ドライランの自分のポジション（settings.position）。「表で自動」（v0.7.5。既定）なら今のジョブの表のポジションが
+--        ここに入る（RTL_POS_AutoSync）。決めていなければ、自分のジョブも 2. の表で
+--     2. ポジションの表：メンバーのジョブが置いてあるポジション。ぶつかったら（同じポジションのジョブが 2 人・自分とぶつかる）、
+--        左の方（同じなら一覧の先）。負けた方は「重複」として 3. の提案へ
+--        同じジョブが 2 人いる場合には対応しない（v0.7.1 のユーザーの決定。後の人は重複になる）
+--     3. 提案：残りのメンバーをロールから空いているポジションへ（タンク→MT/ST、ヒーラー→H1/H2、近接→D1/D2、遠隔物理→D3、
+--        魔法→D4。入らなければ空いている D → 空いているところ。同じロールの中はパーティ一覧の順）
+--   保存：party.lua（format 2。positions = { MT = { "DRK" }, ST = { "PLD", "WAR", "GNB" }, ... }。0.7 秒後）。
+--     v0.7.1 の形（format 1。members = { { job, pos, t } }）も読める（同じポジションの中は新しく決めた方が左）
+--   画面：別ウィンドウ「RaidTimeline ポジション」（RTL_POS_*）。ImGui のドラッグ＆ドロップの関数は API リファレンスに無いので、
+--     マウスの関数（IsItemActive・IsMouseDragging・IsMouseDown・GetMousePos）で作る
+-- =====================================================================
+
+RTL.pos = RTL.pos or { open = false }
+RTL.pos.slots = RTL.pos.slots or {}          -- [ポジション] = { ジョブの略号, ... }（左ほど優先。v0.7.3）
+RTL.pos.of = RTL.pos.of or {}                -- [ジョブの略号] = { pos = "ST", n = 何番目 }（slots から作る）
+RTL.pos.members = RTL.pos.members or {}
+RTL.pos.assign = RTL.pos.assign or {}        -- [ポジション] = メンバー
+RTL.pos.drag = RTL.pos.drag or {}            -- ドラッグ中：{ job, from }
+RTL.pos.builtMs = nil
+
+RTL.POS = {
+    file      = "party.lua",
+    refreshMs = 250,      -- メンバーの一覧を作り直す間隔
+    saveSec   = 0.7,
+    -- ロール（ジョブ ID）：ffxivminion の IsTank・IsHealer・IsMeleeDPS・IsPhysicalDPS・IsCasterDPS と同じ分け方
+    roles = {
+        [1] = "tank", [3] = "tank", [19] = "tank", [21] = "tank", [32] = "tank", [37] = "tank",
+        [6] = "healer", [24] = "healer", [28] = "healer", [33] = "healer", [40] = "healer",
+        [2] = "melee", [4] = "melee", [20] = "melee", [22] = "melee", [29] = "melee", [30] = "melee",
+        [34] = "melee", [39] = "melee", [41] = "melee",
+        [5] = "ranged", [23] = "ranged", [31] = "ranged", [38] = "ranged",
+        [7] = "caster", [25] = "caster", [26] = "caster", [27] = "caster", [35] = "caster", [36] = "caster", [42] = "caster",
+    },
+    roleName = { tank = "タンク", healer = "ヒーラー", melee = "近接", ranged = "遠隔物理", caster = "魔法" },
+    roleTone = { tank = "info", healer = "success", melee = "error", ranged = "error", caster = "error" },
+    -- ロールごとに入れるポジション（先のものから）
+    prefer = {
+        tank   = { "MT", "ST" },
+        healer = { "H1", "H2" },
+        melee  = { "D1", "D2", "D3", "D4" },
+        ranged = { "D3", "D4", "D1", "D2" },
+        caster = { "D4", "D3", "D1", "D2" },
+    },
+    roleOrder = { "tank", "healer", "melee", "ranged", "caster" },
+    -- 画面に並べるジョブ（アイコンがあるもの。ロールの順）
+    jobs = { "PLD", "WAR", "DRK", "GNB", "WHM", "SCH", "AST", "SGE",
+             "MNK", "DRG", "NIN", "SAM", "RPR", "VPR", "BRD", "MCH", "DNC", "BLM", "SMN", "RDM", "PCT" },
+    -- 「例の並びにする」（ユーザーの例）
+    preset = {
+        MT = { "DRK" }, ST = { "PLD", "WAR", "GNB" }, H1 = { "WHM", "AST" }, H2 = { "SCH", "SGE" },
+        D1 = { "SAM", "MNK", "DRG", "RPR" }, D2 = { "NIN", "VPR" }, D3 = { "BRD", "DNC", "MCH" }, D4 = { "BLM", "SMN", "RDM", "PCT" },
+    },
+    posTone = { MT = "info", ST = "info", H1 = "success", H2 = "success", D1 = "error", D2 = "error", D3 = "error", D4 = "error" },
+    icon    = 30,         -- アイコンの大きさ（表）
+    iconS   = 18,         -- パーティの行のアイコン
+    gap     = 4,
+    dragPx  = 4,          -- これだけ動かしたらドラッグ
+    labelW  = 44,         -- 表の左（ポジション名）の幅
+    whoW    = 150,        -- 表の右（今の割り当て）の幅
+}
+
+-- ジョブの略号 → ロール（RTL.TL_JOBS と roles から）
+RTL.POS.jobRole = {}
+for id, ab in pairs(RTL.TL_JOBS) do
+    RTL.POS.jobRole[ab] = RTL.POS.roles[id]
+end
+
+function RTL_POS_Role(job)
+    return RTL.POS.roles[job or -1]
+end
+
+function RTL_POS_Path()
+    return RTL.path.."\\"..RTL.POS.file
+end
+
+function RTL_POS_IconPath(ab)
+    return RTL.path.."\\icon\\job\\"..tostring(ab)..".png"
+end
+
+-- アイコンのファイルがあるか（1 度だけ調べる。無ければ文字で出す）
+function RTL_POS_HasIcon(ab)
+    local P = RTL.pos
+    P.iconOk = P.iconOk or {}
+    if (P.iconOk[ab] == nil) then
+        local f = io.open(RTL_POS_IconPath(ab), "rb")
+        P.iconOk[ab] = (f ~= nil)
+        if (f) then f:close() end
+    end
+    return P.iconOk[ab]
+end
+
+-- メンバーのジョブの略号（"WAR" など）。分からなければ nil
+function RTL_POS_Key(m)
+    if (not m) then
+        return nil
+    end
+    local k = RTL.TL_JOBS[m.job or -1]
+    if (type(k) ~= "string" or k == "") then
+        return nil
+    end
+    return k
+end
+
+-- slots から of（ジョブ → ポジション・順番）を作る。1 つのジョブは最初に出てきたところだけ
+function RTL_POS_Index()
+    local P = RTL.pos
+    P.of = {}
+    for _, pos in ipairs(RTL.TL.positions) do
+        local src = P.slots[pos] or {}
+        local list = {}
+        for _, ab in ipairs(src) do
+            if (type(ab) == "string" and ab ~= "" and not P.of[ab]) then
+                list[#list + 1] = ab
+                P.of[ab] = { pos = pos, n = #list }
+            end
+        end
+        P.slots[pos] = list
+    end
+end
+
+-- party.lua を読む（Lua として実行しない）。無ければ空
+function RTL_POS_Load()
+    local P = RTL.pos
+    P.loaded = true
+    P.slots = {}
+    P.loadErr = nil
+    local s = RTL_ReadFile(RTL_POS_Path())
+    if (s) then
+        local t, err = RTL_LT_ParseText(s)
+        if (type(t) == "table" and type(t.positions) == "table") then
+            for _, pos in ipairs(RTL.TL.positions) do
+                local l = t.positions[pos]
+                if (type(l) == "table") then
+                    P.slots[pos] = {}
+                    for _, ab in ipairs(l) do
+                        if (type(ab) == "string") then table.insert(P.slots[pos], ab) end
+                    end
+                end
+            end
+        elseif (type(t) == "table" and type(t.members) == "table") then
+            -- v0.7.1 の形：同じポジションの中は新しく決めた方を左に
+            local rows = {}
+            for _, m in ipairs(t.members) do
+                if (type(m) == "table" and type(m.job) == "string" and m.job ~= "" and RTL.TL_POSSET[m.pos]) then
+                    rows[#rows + 1] = { job = m.job, pos = m.pos, t = tonumber(m.t) or 0 }
+                end
+            end
+            table.sort(rows, function(a, b)
+                if (a.t ~= b.t) then return a.t > b.t end
+                return a.job < b.job
+            end)
+            for _, r in ipairs(rows) do
+                P.slots[r.pos] = P.slots[r.pos] or {}
+                table.insert(P.slots[r.pos], r.job)
+            end
+        else
+            P.loadErr = tostring(err or "positions がありません")
+            RTL_Msg("party.lua: "..P.loadErr)
+        end
+    end
+    RTL_POS_Index()
+end
+
+-- party.lua に書く（UTF-8・CRLF）
+function RTL_POS_Write()
+    local P = RTL.pos
+    local out = {
+        "-- RaidTimeline 味方のポジション（ポジションの画面で書き出し）。ポジション → ジョブ（左ほど優先）",
+        "-- 1 つのジョブは 1 つのポジションにだけ。同じジョブが 2 人いる場合には対応しない",
+        "return {",
+        "    format = 2,",
+        "    positions = {",
+    }
+    for _, pos in ipairs(RTL.TL.positions) do
+        local q = {}
+        for _, ab in ipairs(P.slots[pos] or {}) do q[#q + 1] = RTL_LuaString(ab) end
+        out[#out + 1] = string.format("        %s = { %s },", pos, table.concat(q, ", "))
+    end
+    out[#out + 1] = "    },"
+    out[#out + 1] = "}"
+    local ok = RTL_WriteFile(RTL_POS_Path(), table.concat(out, "\r\n").."\r\n")
+    P.saveErr = (not ok) and "party.lua に書けません" or nil
+    P.savedMs = RTL_Now()
+end
+
+function RTL_POS_SaveLater()
+    RTL.pos.saveAt = RTL_Now() + RTL.POS.saveSec * 1000
+end
+
+function RTL_POS_Tick(now)
+    local P = RTL.pos
+    if (P.saveAt and now >= P.saveAt) then
+        P.saveAt = nil
+        RTL_POS_Write()
+    end
+    RTL_POS_AutoSync(now)
+end
+
+-- 表で自動（v0.7.5）：自分の今のジョブが表にあるポジションを、ドライランの自分のポジション（settings.position）にする。
+--   表に無ければ nil（<ジョブ>_ANY.lua）。表・ジョブが変わったら毎回合わせる。戦闘中は変えずに、戦闘が終わってから
+--   自分は割り当ての 1. なので、同じポジションのジョブがほかにいても自分が先（ほかの人が重複になる）
+function RTL_POS_AutoWant()
+    local P = RTL.pos
+    if (not P.loaded) then
+        RTL_POS_Load()
+    end
+    local ab = Player and RTL.TL_JOBS[Player.job or -1] or nil
+    local o = ab and P.of[ab] or nil
+    return o and o.pos or nil
+end
+
+function RTL_POS_AutoSync(now)
+    local P = RTL.pos
+    if (not RTL.initDone or RTL.settings.posAuto == false or not Player or not Player.id) then
+        P.planWait = nil
+        return
+    end
+    local want = RTL_POS_AutoWant()
+    if (want == RTL.settings.position) then
+        P.planWait = nil
+        return
+    end
+    if (RTL.tl and RTL.tl.pull) then
+        P.planWait = want or "ANY"
+        return
+    end
+    P.planWait = nil
+    RTL.settings.position = want
+    RTL_SaveSettings()
+    RTL_Msg("自分のポジション（表で自動）: "..tostring(want or "なし（ANY）"))
+    RTL_TL_ChangePlan()
+    RTL_POS_Members(now or RTL_Now(), true)
+end
+
+-- 自分のポジション（プランのファイルを選ぶ）：settings.position。src＝"table"（表で自動）／"manual"（手で決めた）
+function RTL_POS_MyPos()
+    local pos = RTL.settings.position
+    if (not RTL.TL_POSSET[pos]) then
+        pos = nil
+    end
+    return pos, (RTL.settings.posAuto ~= false) and "table" or "manual"
+end
+
+-- 「表で自動」のチェック
+function RTL_POS_AutoToggle(id)
+    local v, pressed = RTL_UI_Toggle("表で自動##posauto"..id, RTL.settings.posAuto ~= false)
+    if (pressed) then
+        RTL.settings.posAuto = v
+        RTL_SaveSettings()
+        if (v) then
+            RTL_POS_AutoSync(RTL_Now())
+        else
+            RTL.pos.planWait = nil
+        end
+    end
+    if (GUI:IsItemHovered() == true) then
+        GUI:SetTooltip(RTL_UI_S("オン：今のジョブがポジションの表にあるポジションを自分のポジションにし、プランのファイルもそれで選ぶ（表に無ければ ANY）。ポジションのボタンを手で押すとオフになる"))
+    end
+end
+
+-- 自分のポジションのバッジ（ドライランの画面・ポジションの画面）
+function RTL_POS_MyPosBadge()
+    local pos, src = RTL_POS_MyPos()
+    if (src == "table") then
+        if (pos) then
+            RTL_UI_Badge("表で "..pos, "success")
+        else
+            RTL_UI_Badge("表に無い（ANY）", "neutral")
+        end
+    else
+        RTL_UI_Badge("手動 "..tostring(pos or "ANY"), "primary")
+    end
+    if (RTL.pos.planWait) then
+        GUI:SameLine(0, 4)
+        RTL_UI_Badge("戦闘後に "..tostring(RTL.pos.planWait), "warning")
+    end
+end
+
+-- ジョブを動かす：pos のポジションの idx 番目に（nil なら最後）。pos = nil なら外す（未割り当て）
+function RTL_POS_Move(ab, pos, idx)
+    local P = RTL.pos
+    if (type(ab) ~= "string" or ab == "") then
+        return
+    end
+    if (pos ~= nil and not RTL.TL_POSSET[pos]) then
+        return
+    end
+    local from = P.of[ab]
+    if (from) then
+        local l = P.slots[from.pos]
+        table.remove(l, from.n)
+        -- 同じ行の中で後ろへ動かすときは、抜いた分だけ前にずれる
+        if (pos == from.pos and idx and idx > from.n) then
+            idx = idx - 1
+        end
+    end
+    if (pos) then
+        local l = P.slots[pos] or {}
+        P.slots[pos] = l
+        local n = tonumber(idx) or (#l + 1)
+        n = math.max(1, math.min(#l + 1, math.floor(n)))
+        table.insert(l, n, ab)
+    end
+    RTL_POS_Index()
+    P.msg = nil
+    RTL_POS_SaveLater()
+    RTL_POS_Members(RTL_Now(), true)
+end
+
+-- 表を「例の並び」にする
+function RTL_POS_SetPreset()
+    local P = RTL.pos
+    P.slots = {}
+    for pos, l in pairs(RTL.POS.preset) do
+        P.slots[pos] = {}
+        for _, ab in ipairs(l) do table.insert(P.slots[pos], ab) end
+    end
+    RTL_POS_Index()
+    RTL_POS_SaveLater()
+    RTL_POS_Members(RTL_Now(), true)
+end
+
+-- 表を空にする（全部提案になる）
+function RTL_POS_ClearAll()
+    RTL.pos.slots = {}
+    RTL_POS_Index()
+    RTL_POS_SaveLater()
+    RTL_POS_Members(RTL_Now(), true)
+end
+
+-- 自分のポジション（ドライランと同じ。もう一度押すと外れる）
+function RTL_POS_SetSelf(pos)
+    RTL.settings.posAuto = false
+    RTL.pos.planWait = nil
+    if (RTL.settings.position == pos) then
+        RTL.settings.position = nil
+    else
+        RTL.settings.position = pos
+    end
+    RTL_SaveSettings()
+    RTL_TL_ChangePlan()
+    RTL_POS_Members(RTL_Now(), true)
+end
+
+-- パーティのメンバー（自分を含む）。{ key, id, name, job, role, self, here（近くにいて entity が取れた）, alive, pos, src, dup }
+function RTL_POS_Members(now, force)
+    local P = RTL.pos
+    now = now or RTL_Now()
+    if (not force and P.builtMs and now - P.builtMs < RTL.POS.refreshMs) then
+        return P.members
+    end
+    if (not P.loaded) then
+        RTL_POS_Load()
+    end
+    P.builtMs = now
+    local list, seenName = {}, {}
+    local pml = EntityList.myparty
+    local rows = {}
+    if (type(pml) == "table") then
+        for k, m in pairs(pml) do
+            if (type(m) == "table") then rows[#rows + 1] = { k = k, m = m } end
+        end
+    end
+    table.sort(rows, function(a, b)
+        local ka, kb = tonumber(a.k), tonumber(b.k)
+        if (ka and kb) then return ka < kb end
+        return tostring(a.k) < tostring(b.k)
+    end)
+    local myId = Player and Player.id
+    local function add(id, e, m, isSelf)
+        local name = (e and e.name) or (m and m.name)
+        if (type(name) ~= "string" or name == "" or seenName[name]) then
+            return
+        end
+        seenName[name] = true
+        local job = (e and e.job) or (m and m.job)
+        list[#list + 1] = {
+            key = #list + 1, id = id, name = name, job = job, role = RTL_POS_Role(job), self = isSelf,
+            here = (e ~= nil), alive = (e == nil) or (e.alive ~= false),
+        }
+    end
+    local selfAdded = false
+    for _, r in ipairs(rows) do
+        local m = r.m
+        local id = m.id
+        if (myId and id == myId) then
+            add(myId, Player, m, true)
+            selfAdded = true
+        else
+            local e = (type(id) == "number" and id ~= 0) and EntityList:Get(id) or nil
+            add(id, e, m, false)
+        end
+    end
+    if (not selfAdded and Player) then
+        -- 一覧に自分が入っていないとき（ソロなど）：自分を先頭に
+        local me = { key = 0, id = myId, name = Player.name or "自分", job = Player.job, role = RTL_POS_Role(Player.job),
+                     self = true, here = true, alive = (Player.alive ~= false) }
+        local nl = { me }
+        for _, x in ipairs(list) do
+            if (x.name ~= me.name) then nl[#nl + 1] = x end
+        end
+        list = nl
+    end
+    RTL_POS_Assign(list)
+    P.members = list
+    return list
+end
+
+-- 割り当てを決める（自分 → ポジションの表 → 提案）
+function RTL_POS_Assign(list)
+    local P = RTL.pos
+    local assign = {}
+    for _, m in ipairs(list) do
+        m.pos, m.src, m.dup = nil, nil, nil
+    end
+    -- 1. 自分（ドライランの自分のポジション）
+    local myPos = RTL.settings.position
+    for _, m in ipairs(list) do
+        if (m.self and RTL.TL_POSSET[myPos]) then
+            m.pos, m.src = myPos, "self"
+            assign[myPos] = m
+        end
+    end
+    -- 2. ポジションの表（左ほど先、同じなら一覧の先）
+    local cands = {}
+    for _, m in ipairs(list) do
+        local k = (not m.pos) and RTL_POS_Key(m) or nil
+        local o = k and P.of[k] or nil
+        if (o) then cands[#cands + 1] = { m = m, pos = o.pos, n = o.n } end
+    end
+    table.sort(cands, function(a, b)
+        if (a.n ~= b.n) then return a.n < b.n end
+        return a.m.key < b.m.key
+    end)
+    for _, x in ipairs(cands) do
+        if (not assign[x.pos]) then
+            x.m.pos, x.m.src = x.pos, "table"
+            assign[x.pos] = x.m
+        else
+            x.m.dup = x.pos
+        end
+    end
+    -- 3. 提案（ロールの順 → パーティ一覧の順）
+    local function place(m, prefs)
+        for _, p in ipairs(prefs) do
+            if (not assign[p]) then
+                m.pos, m.src = p, "suggest"
+                assign[p] = m
+                return true
+            end
+        end
+        return false
+    end
+    local rest = {}
+    for _, role in ipairs(RTL.POS.roleOrder) do
+        for _, m in ipairs(list) do
+            if (not m.pos and m.role == role) then
+                if (not place(m, RTL.POS.prefer[role])) then rest[#rest + 1] = m end
+            end
+        end
+    end
+    for _, m in ipairs(list) do
+        if (not m.pos and not m.role) then rest[#rest + 1] = m end
+    end
+    for _, m in ipairs(rest) do
+        if (not place(m, { "D1", "D2", "D3", "D4" })) then place(m, RTL.TL.positions) end
+    end
+    P.assign = assign
+end
+
+-- ポジション → 味方の entity。無ければ nil と理由（"none"＝割り当てなし／"away"＝いない／"dead"＝戦闘不能）と説明
+function RTL_POS_Entity(pos)
+    local list = RTL_POS_Members(RTL_Now())
+    local m = RTL.pos.assign[pos]
+    if (not m) then
+        return nil, "none", "ポジション "..tostring(pos).."：割り当てなし"
+    end
+    local who = string.format("ポジション %s（%s%s）", pos, m.self and "自分" or ((RTL.TL_JOBS[m.job or -1]) or "?"),
+        (m.src == "suggest") and "・提案" or "")
+    local e = nil
+    if (m.self) then
+        e = EntityList:Get(Player.id) or Player
+    elseif (type(m.id) == "number" and m.id ~= 0) then
+        e = EntityList:Get(m.id)
+    end
+    if (not e) then
+        return nil, "away", who.."：近くにいない"
+    end
+    if (e.alive == false) then
+        return nil, "dead", who.."：戦闘不能"
+    end
+    return e, nil, who
+end
+
+-- entity_id → 割り当てたポジション（無ければ nil）
+function RTL_POS_PosOfId(id)
+    if (Player and id == Player.id and RTL.TL_POSSET[RTL.settings.position]) then
+        return RTL.settings.position
+    end
+    for pos, m in pairs(RTL.pos.assign or {}) do
+        if (m.id == id or (m.self and Player and id == Player.id)) then
+            return pos
+        end
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------
+-- 画面
+-- ---------------------------------------------------------------------
+
+function RTL_POS_Draw(event, ticks)
+    if (not RTL.initDone or not RTL.pos.open) then
+        RTL.pos.drag = {}
+        return
+    end
+    GUI:SetNextWindowSize(540, 640, GUI.SetCond_FirstUseEver)
+    local wasOpen = RTL.pos.open
+    local _, open = RTL_UI_Window("RaidTimeline ポジション", RTL.pos.open, nil, RTL_POS_DrawBody,
+        { alpha = RTL.settings.uiAlpha, scale = RTL.settings.uiScale, where = "DrawPOS" })
+    RTL.pos.open = open
+    if (wasOpen ~= RTL.pos.open) then
+        RTL_SaveSettings()
+    end
+end
+
+function RTL_POS_SrcText(m)
+    if (m.src == "self") then return "自分", "primary" end
+    if (m.src == "table") then return "表", "success" end
+    if (m.src == "suggest") then return "提案", "warning" end
+    return "なし", "neutral"
+end
+
+-- マウスの位置（取れなければ nil）
+function RTL_POS_Mouse()
+    local mx, my = GUI:GetMousePos()
+    mx, my = tonumber(mx), tonumber(my)
+    if (not mx or not my) then
+        return nil
+    end
+    return mx, my
+end
+
+function RTL_POS_In(x, y, r)
+    return x and y and x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4]
+end
+
+-- ジョブのアイコンを (x, y) に描く（画像が無ければ四角に略号）
+function RTL_POS_DrawIcon(ab, x, y, s, dim)
+    if (RTL_POS_HasIcon(ab)) then
+        GUI:AddImage(RTL_POS_IconPath(ab), x, y, x + s, y + s)
+    else
+        local tone = RTL.POS.roleTone[RTL.POS.jobRole[ab] or ""] or "neutral"
+        GUI:AddRectFilled(x, y, x + s, y + s, RTL_UI_U32(tone, 0.35), 4)
+        GUI:AddText(x + 2, y + s * 0.5 - 7, RTL_UI_U32("text", 1), RTL_UI_S(tostring(ab)))
+    end
+    if (dim) then
+        GUI:AddRectFilled(x, y, x + s, y + s, RTL_UI_U32("base100", 0.70), 4)
+    end
+end
+
+-- 表・未割り当てのアイコン 1 つ（押せる。ドラッグの始まり・右クリックで外す）
+function RTL_POS_IconButton(ab, x, y, from, id)
+    local P = RTL.pos
+    local D = P.drag
+    local s = RTL.POS.icon
+    GUI:SetCursorScreenPos(x, y)
+    GUI:InvisibleButton("##"..id, s, s)
+    local hov = GUI:IsItemHovered() == true
+    if (GUI:IsItemActive() == true and not D.job and GUI:IsMouseDragging(0, RTL.POS.dragPx) == true) then
+        D.job, D.from = ab, from
+    end
+    if (from and hov and not D.job and GUI:IsItemClicked(1) == true) then
+        RTL_POS_Move(ab, nil)
+    end
+    RTL_POS_DrawIcon(ab, x, y, s, D.job == ab)
+    if (hov and not D.job) then
+        GUI:AddRect(x - 1, y - 1, x + s + 1, y + s + 1, RTL_UI_U32("primary", 1), 4)
+        local r = RTL.POS.roleName[RTL.POS.jobRole[ab] or ""] or ""
+        GUI:SetTooltip(RTL_UI_S(ab.."（"..r.."）"..(from and "：ドラッグで移動・右クリックで外す" or "：ポジションの行へドラッグ")))
+    end
+end
+
+-- アイコンを並べる場所（w の幅で折り返す）。並べたアイコンの矩形を返す
+function RTL_POS_IconArea(list, x, y, w, from, idp)
+    local s, g = RTL.POS.icon, RTL.POS.gap
+    local perLine = math.max(1, math.floor((w - g) / (s + g)))
+    local lines = math.max(1, math.ceil(#list / perLine))
+    local h = lines * (s + g) + g
+    local rects = {}
+    for i, ab in ipairs(list) do
+        local col = (i - 1) % perLine
+        local row = math.floor((i - 1) / perLine)
+        local ix, iy = x + g + col * (s + g), y + g + row * (s + g)
+        rects[i] = { ix, iy, ix + s, iy + s }
+        RTL_POS_IconButton(ab, ix, iy, from, idp..i)
+    end
+    return h, rects
+end
+
+-- 落とす位置（行の中の何番目の前か）：マウスより右・下にある最初のアイコンの前。無ければ最後
+function RTL_POS_DropIndex(rects, mx, my)
+    for i, r in ipairs(rects) do
+        if (my < r[2] - 2) then
+            return i
+        end
+        if (my <= r[4] + 2 and mx < (r[1] + r[3]) * 0.5) then
+            return i
+        end
+    end
+    return #rects + 1
+end
+
+-- ポジションの表（1 行＝1 ポジション）
+function RTL_POS_DrawBoard(zones)
+    local P = RTL.pos
+    local U = RTL.POS
+    local D = P.drag
+    local mx, my = RTL_POS_Mouse()
+    for _, pos in ipairs(RTL.TL.positions) do
+        local x0, y0 = GUI:GetCursorScreenPos()
+        local w = GUI:GetContentRegionAvailWidth()
+        if (type(x0) ~= "number" or type(w) ~= "number") then
+            return
+        end
+        local tone = U.posTone[pos] or "neutral"
+        local ax = x0 + U.labelW
+        local aw = math.max(U.icon * 3, w - U.labelW - U.whoW)
+        local list = P.slots[pos] or {}
+        -- 高さを先に決める（描く前に背景を敷くため）
+        local perLine = math.max(1, math.floor((aw - U.gap) / (U.icon + U.gap)))
+        local h = math.max(1, math.ceil(#list / perLine)) * (U.icon + U.gap) + U.gap
+        local area = { ax, y0, ax + aw, y0 + h }
+        local over = D.job and RTL_POS_In(mx, my, area)
+        GUI:AddRectFilled(area[1], area[2], area[3], area[4], RTL_UI_U32(over and "primary" or "base300", over and 0.30 or 0.55), 6)
+        if (over) then
+            GUI:AddRect(area[1], area[2], area[3], area[4], RTL_UI_U32("primary", 1), 6)
+        end
+        -- ポジション名
+        GUI:AddRectFilled(x0, y0 + h * 0.5 - 11, x0 + U.labelW - 6, y0 + h * 0.5 + 11, RTL_UI_U32(tone, 0.25), 6)
+        local tw = RTL_UI_TextW(pos)
+        GUI:AddText(x0 + (U.labelW - 6 - tw) * 0.5, y0 + h * 0.5 - 7, RTL_UI_U32(tone, 1), RTL_UI_S(pos))
+        -- ジョブ
+        local _, rects = RTL_POS_IconArea(list, ax, y0, aw, pos, "pj"..pos.."_")
+        if (#list == 0 and not over) then
+            GUI:AddText(ax + 8, y0 + h * 0.5 - 7, RTL_UI_U32("muted", 1), RTL_UI_S("（ここへドラッグ）"))
+        end
+        if (over) then
+            -- 入る位置に縦線
+            local i = RTL_POS_DropIndex(rects, mx, my)
+            local lx, ly
+            if (rects[i]) then
+                lx, ly = rects[i][1] - U.gap * 0.5, rects[i][2]
+            elseif (#rects > 0) then
+                lx, ly = rects[#rects][3] + U.gap * 0.5, rects[#rects][2]
+            else
+                lx, ly = ax + U.gap * 0.5, y0 + U.gap
+            end
+            GUI:AddLine(lx, ly, lx, ly + U.icon, RTL_UI_U32("primary", 1), 2)
+        end
+        zones[#zones + 1] = { pos = pos, rect = area, icons = rects }
+        -- 今の割り当て（右）
+        local m = P.assign[pos]
+        local wx = ax + aw + 8
+        local ty = y0 + h * 0.5 - 7
+        if (m) then
+            local ab = RTL_POS_Key(m)
+            local tx = wx
+            if (ab) then
+                RTL_POS_DrawIcon(ab, wx, y0 + h * 0.5 - U.iconS * 0.5, U.iconS)
+                tx = wx + U.iconS + 4
+            end
+            local st, stTone = RTL_POS_SrcText(m)
+            local label = m.self and "自分" or RTL_UI_Fit(m.name, U.whoW - (tx - wx) - 40)
+            GUI:AddText(tx, ty, RTL_UI_U32((m.src == "suggest") and "warning" or "text", 1), RTL_UI_S(label))
+            GUI:AddText(tx + RTL_UI_TextW(label) + 4, ty, RTL_UI_U32(stTone, 0.9), RTL_UI_S(st))
+        else
+            GUI:AddText(wx, ty, RTL_UI_U32("muted", 1), RTL_UI_S("（空き）"))
+        end
+        GUI:SetCursorScreenPos(x0, y0)
+        GUI:Dummy(w, h)
+    end
+end
+
+-- 未割り当てのジョブ
+function RTL_POS_DrawPool(zones)
+    local P = RTL.pos
+    local U = RTL.POS
+    local D = P.drag
+    local list = {}
+    for _, ab in ipairs(U.jobs) do
+        if (not P.of[ab]) then list[#list + 1] = ab end
+    end
+    local x0, y0 = GUI:GetCursorScreenPos()
+    local w = GUI:GetContentRegionAvailWidth()
+    if (type(x0) ~= "number" or type(w) ~= "number") then
+        return
+    end
+    local perLine = math.max(1, math.floor((w - U.gap) / (U.icon + U.gap)))
+    local h = math.max(1, math.ceil(#list / perLine)) * (U.icon + U.gap) + U.gap
+    local area = { x0, y0, x0 + w, y0 + h }
+    local mx, my = RTL_POS_Mouse()
+    local over = D.job and D.from and RTL_POS_In(mx, my, area)
+    GUI:AddRectFilled(area[1], area[2], area[3], area[4], RTL_UI_U32(over and "primary" or "base300", over and 0.30 or 0.35), 6)
+    if (over) then
+        GUI:AddRect(area[1], area[2], area[3], area[4], RTL_UI_U32("primary", 1), 6)
+    end
+    RTL_POS_IconArea(list, x0, y0, w, nil, "pp")
+    if (#list == 0) then
+        GUI:AddText(x0 + 8, y0 + h * 0.5 - 7, RTL_UI_U32("muted", 1), RTL_UI_S("（全部のジョブを置きました。ここへドラッグすると外れます）"))
+    end
+    zones[#zones + 1] = { pos = false, rect = area, icons = {} }
+    GUI:SetCursorScreenPos(x0, y0)
+    GUI:Dummy(w, h)
+end
+
+-- ドラッグ中のアイコン（マウスについてくる）と、離したときの置き場所
+function RTL_POS_DragEnd(zones)
+    local P = RTL.pos
+    local D = P.drag
+    if (not D.job) then
+        return
+    end
+    if (GUI:IsKeyPressed(27) == true) then     -- Esc でやめる
+        P.drag = {}
+        return
+    end
+    if (GUI:IsMouseDown(0) == true) then
+        GUI:BeginTooltip()
+        local cx, cy = GUI:GetCursorScreenPos()
+        if (type(cx) == "number") then
+            RTL_POS_DrawIcon(D.job, cx, cy, RTL.POS.icon)
+            GUI:Dummy(RTL.POS.icon, RTL.POS.icon)
+        end
+        GUI:EndTooltip()
+        return
+    end
+    -- 離した
+    local mx, my = RTL_POS_Mouse()
+    local job = D.job
+    P.drag = {}
+    for _, z in ipairs(zones) do
+        if (RTL_POS_In(mx, my, z.rect)) then
+            if (z.pos) then
+                RTL_POS_Move(job, z.pos, RTL_POS_DropIndex(z.icons, mx, my))
+            else
+                RTL_POS_Move(job, nil)
+            end
+            return
+        end
+    end
+end
+
+function RTL_POS_DrawBody()
+    local P = RTL.pos
+    local now = RTL_Now()
+    local list = RTL_POS_Members(now)
+    local zones = {}
+    RTL_UI_Card("pos_head", function()
+        RTL_UI_Title("味方のポジション")
+        GUI:SameLine()
+        RTL_UI_Badge(#list.." 人", "neutral")
+        RTL_UI_Muted("ジョブのアイコンをポジションの行へドラッグします。1 つのポジションに何個でも置けて、パーティにそのジョブがいればそのポジション（2 人いたら左の方）。右クリックで外します")
+        RTL_UI_Muted("表に無いジョブ・ぶつかったメンバーは、空いているポジションにロールから提案します")
+        if (P.msg) then RTL_UI_Text(P.msg, "warning") end
+        if (P.loadErr) then RTL_UI_Text("party.lua を読めません: "..P.loadErr, "error") end
+        if (P.saveErr) then RTL_UI_Text(P.saveErr, "error") end
+        if (P.saveAt) then
+            RTL_UI_Muted("保存待ち…")
+        elseif (P.savedMs) then
+            RTL_UI_Muted("party.lua に保存済み")
+        end
+    end)
+    RTL_UI_Card("pos_board", function()
+        RTL_POS_DrawBoard(zones)
+    end)
+    RTL_UI_Card("pos_pool", function()
+        RTL_UI_Text("未割り当て")
+        RTL_POS_DrawPool(zones)
+    end)
+    RTL_UI_Card("pos_btn", function()
+        if (RTL_UI_Button((P.presetArm and "本当に置き換える" or "例の並びにする").."##pospreset", P.presetArm and "warning" or nil, true)) then
+            P.clearArm = nil
+            if (P.presetArm) then
+                P.presetArm = nil
+                RTL_POS_SetPreset()
+            else
+                P.presetArm = true
+            end
+        end
+        GUI:SameLine()
+        if (RTL_UI_Button((P.clearArm and "本当に全部はずす" or "全部はずす").."##posclear", P.clearArm and "error" or nil, true)) then
+            P.presetArm = nil
+            if (P.clearArm) then
+                P.clearArm = nil
+                RTL_POS_ClearAll()
+            else
+                P.clearArm = true
+            end
+        end
+        GUI:SameLine()
+        if (RTL_UI_Button("読み直す##posreload", nil, true)) then
+            P.clearArm, P.presetArm = nil, nil
+            RTL_POS_Load()
+            RTL_POS_Members(now, true)
+        end
+        RTL_UI_Muted("例の並び：MT DRK／ST PLD・WAR・GNB／H1 WHM・AST／H2 SCH・SGE／D1 SAM・MNK・DRG・RPR／D2 NIN・VPR／D3 BRD・DNC・MCH／D4 BLM・SMN・RDM・PCT")
+    end)
+    -- 今のパーティ
+    RTL_UI_Card("pos_party", function()
+        RTL_UI_Title("今のパーティ")
+        for i, m in ipairs(list) do
+            local ab = RTL_POS_Key(m)
+            local x, y = GUI:GetCursorScreenPos()
+            if (ab and type(x) == "number") then
+                RTL_POS_DrawIcon(ab, x, y, RTL.POS.iconS)
+                GUI:Dummy(RTL.POS.iconS, RTL.POS.iconS)
+                GUI:SameLine()
+            end
+            RTL_UI_Badge(m.pos or "－", m.pos and (RTL.POS.posTone[m.pos] or "info") or "neutral")
+            GUI:SameLine()
+            RTL_UI_Text(m.self and (RTL_UI_Fit(m.name, 150).."（自分）") or RTL_UI_Fit(m.name, 190))
+            GUI:SameLine()
+            local st, tone = RTL_POS_SrcText(m)
+            RTL_UI_Badge(st, tone)
+            if (not ab) then
+                GUI:SameLine()
+                RTL_UI_Badge("ジョブ不明", "neutral")
+            end
+            if (m.dup) then
+                GUI:SameLine()
+                RTL_UI_Badge(m.dup.." と重複", "warning")
+            end
+            if (not m.here) then
+                GUI:SameLine()
+                RTL_UI_Badge("近くにいない", "neutral")
+            elseif (not m.alive) then
+                GUI:SameLine()
+                RTL_UI_Badge("戦闘不能", "error")
+            end
+            if (m.self) then
+                RTL_UI_Muted("自分のポジション（ドライランと同じ。プランのファイルもこれで選ぶ）。「表で自動」なら今のジョブの表のポジション。ボタンを手で押すと手動になる")
+                RTL_POS_AutoToggle("pos")
+                GUI:SameLine(0, 4)
+                RTL_POS_MyPosBadge()
+                GUI:SameLine(0, 8)
+                RTL_UI_Muted("プラン: "..tostring(RTL.tl.planFile or "なし"))
+                local items = {}
+                for _, pos in ipairs(RTL.TL.positions) do items[#items + 1] = { pos, pos } end
+                local pick = RTL_UI_Segmented("posself_", items, RTL.settings.position)
+                if (pick) then
+                    RTL_POS_SetSelf(pick)
+                end
+            end
+        end
+    end)
+    RTL_POS_DragEnd(zones)
 end
 
 -- =====================================================================
@@ -7651,6 +9325,32 @@ function RTL_SND_Fire(sr, now, base, due)
     local file, note = snd.file, nil
     local refMs = due
     local spell = m and m.spell or nil
+    -- デバフの分岐（v0.7.7）：onBuff のエントリは、付いたデバフ（なし）が条件に合うときだけ鳴らす
+    local e = sr.entry
+    if (e.branch and sr.ev.match and sr.ev.match.isBuff) then
+        local nmMs = pull.nomatch[sr.ev.id]
+        if (m) then
+            if (not (e.onSet and e.onSet[m.spell])) then
+                return RTL_SND_Done(sr, now, due, base, "鳴らさない（別の分岐）", "来た "..RTL_TL_BuffName(m.spell), spell)
+            end
+        elseif (nmMs) then
+            if (not e.onNone) then
+                return RTL_SND_Done(sr, now, due, base, "鳴らさない（別の分岐）", "どれも付かなかった", spell)
+            end
+            refMs = math.max(due, (type(nmMs) == "number") and nmMs or now)
+            note = "分岐（なし）"
+        else
+            if (sr.status ~= "waitmatch") then
+                sr.status = "waitmatch"
+                sr.firstDue = due
+                RTL_TL_Recent(string.format("[%s] 音：デバフを待つ（%s）", RTL_TL_FmtT(now), RTL_TL_EventLabel(sr.ev)))
+            end
+            return
+        end
+        if (sr.status == "waitmatch") then
+            refMs = math.max(refMs, m and m.ms or refMs)
+        end
+    end
     if (snd.byAction) then
         if (m) then
             if (snd.byAction[m.spell]) then
@@ -7800,24 +9500,93 @@ function RTL_Init()
     end
     RTL_RegisterArgus()
     pcall(RTL_EX_RegisterHotkey)
-    -- MMOminion のメニューに「RaidTimeline」を追加（ウィンドウを閉じても開き直せるように）
-    pcall(function()
-        ml_gui.ui_mgr:AddComponent({
-            header = { id = "RAIDTIMELINE##MENU_HEADER", expanded = false, name = "RaidTimeline" },
-            members = {
-                { id = "RAIDTIMELINE##MENU_MAIN", name = "Recorder", tooltip = "RaidTimeline の記録モード",
+    -- MMOminion のメニューに「RaidTimeline」を追加（ウィンドウを閉じても開き直せるように。v0.7.2：FFXIVMinion の下に）
+    RTL_RegisterMenu({
+        { id = "RAIDTIMELINE##MENU_MAIN", name = "Recorder", tooltip = "RaidTimeline の記録モード",
                   onClick = function() RTL.window.open = not RTL.window.open RTL_SaveSettings() end },
-                { id = "RAIDTIMELINE##MENU_DRY", name = "Dry-run", tooltip = "RaidTimeline のドライラン",
+        { id = "RAIDTIMELINE##MENU_DRY", name = "Dry-run", tooltip = "RaidTimeline のドライラン",
                   onClick = function() RTL.window2.open = not RTL.window2.open RTL_SaveSettings() end },
-                { id = "RAIDTIMELINE##MENU_TV", name = "Timeline", tooltip = "RaidTimeline のタイムライン表示",
+        { id = "RAIDTIMELINE##MENU_TV", name = "Timeline", tooltip = "RaidTimeline のタイムライン表示",
                   onClick = function() RTL.settings.tvShow = (RTL.settings.tvShow == false) RTL_SaveSettings() end },
-                { id = "RAIDTIMELINE##MENU_PE", name = "Plan", tooltip = "RaidTimeline のプラン編集",
+        { id = "RAIDTIMELINE##MENU_PE", name = "Plan", tooltip = "RaidTimeline のプラン編集",
                   onClick = function() RTL.pe.open = not RTL.pe.open RTL_SaveSettings() end },
-            },
-        })
-    end)
+        { id = "RAIDTIMELINE##MENU_POS", name = "Position", tooltip = "RaidTimeline の味方のポジション",
+                  onClick = function() RTL.pos.open = not RTL.pos.open RTL_SaveSettings() end },
+    })
     RTL.initDone = true
     RTL_Msg("initialized v"..RTL.version.."  path="..RTL.path.."  execute="..tostring(RTL.settings.execute))
+end
+
+-- ---------------------------------------------------------------------
+-- メニュー（v0.7.2）
+--   FFXIVMinion の見出しの下に「RaidTimeline」を 1 行（AddMember）、その右にサブメニュー（AddSubMember。AnyoneCore と同じ形）。
+--   AddSubMember が無い・失敗したら、今までどおり「RaidTimeline」の見出し（AddComponent）にする
+-- ---------------------------------------------------------------------
+RTL.MENU = {
+    header = "FFXIVMINION##MENU_HEADER",
+    parent = "FFXIVMINION##MENU_RAIDTIMELINE",
+}
+
+function RTL_RegisterMenu(subs)
+    local ui = ml_gui and ml_gui.ui_mgr
+    if (not ui) then
+        RTL.menuMode = "なし"
+        return
+    end
+    pcall(RTL_MenuProbe, ui)
+    local okSub = false
+    if (type(ui.AddMember) == "function" and type(ui.AddSubMember) == "function") then
+        okSub = pcall(function()
+            ui:AddMember({ id = RTL.MENU.parent, name = "RaidTimeline", tooltip = "RaidTimeline",
+                onClick = function() RTL.window2.open = not RTL.window2.open RTL_SaveSettings() end }, RTL.MENU.header)
+            for _, m in ipairs(subs) do
+                ui:AddSubMember(m, RTL.MENU.header, RTL.MENU.parent)
+            end
+        end)
+    end
+    if (okSub) then
+        RTL.menuMode = "FFXIVMinion の下"
+        return
+    end
+    pcall(function()
+        ui:AddComponent({
+            header = { id = "RAIDTIMELINE##MENU_HEADER", expanded = false, name = "RaidTimeline" },
+            members = subs,
+        })
+    end)
+    RTL.menuMode = "見出し（AddSubMember が使えない）"
+end
+
+-- メニューの関数の一覧と、AnyoneCore の行の中身を logs\menu_probe.txt に書く（調査用。1 回だけ）
+function RTL_MenuProbe(ui)
+    local out, seen = {}, {}
+    local function put(s) out[#out + 1] = s end
+    local function dump(t, pre, depth)
+        if (depth > 4 or seen[t]) then return end
+        seen[t] = true
+        local keys = {}
+        for k in pairs(t) do keys[#keys + 1] = k end
+        table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+        for _, k in ipairs(keys) do
+            local v = t[k]
+            if (type(v) == "table") then
+                put(pre..tostring(k).." = {")
+                dump(v, pre.."  ", depth + 1)
+                put(pre.."}")
+            else
+                put(pre..tostring(k).." = "..((type(v) == "string") and ('"'..v..'"') or type(v)))
+            end
+        end
+    end
+    put("-- RaidTimeline v"..RTL.version.."：ml_gui.ui_mgr の中身（メニューの調べもの）")
+    local mt = getmetatable(ui)
+    if (mt and type(mt.__index) == "table") then
+        put("[metatable.__index]")
+        dump(mt.__index, "  ", 1)
+    end
+    put("[ui_mgr]")
+    dump(ui, "  ", 1)
+    RTL_WriteFile(RTL.path.."\\logs\\menu_probe.txt", table.concat(out, "\r\n").."\r\n")
 end
 
 function RTL_OnModuleInit()
@@ -7833,3 +9602,4 @@ RegisterEventHandler("Gameloop.Draw", RTL_Draw, "RaidTimeline.Draw")
 RegisterEventHandler("Gameloop.Draw", RTL_TL_DrawWindow, "RaidTimeline.DrawDry")
 RegisterEventHandler("Gameloop.Draw", RTL_TV_Draw, "RaidTimeline.DrawTV")
 RegisterEventHandler("Gameloop.Draw", RTL_PE_Draw, "RaidTimeline.DrawPE")
+RegisterEventHandler("Gameloop.Draw", RTL_POS_Draw, "RaidTimeline.DrawPOS")

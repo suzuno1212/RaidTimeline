@@ -216,7 +216,7 @@ EntityList = setmetatable({ myparty = {} }, { __call = function(self, filter)
 end })
 function EntityList:Get(id)
     if id == Player.id then return Player end
-    return SIM.ents[id]
+    return SIM.ents[id] or (SIM.party and SIM.party[id])   -- v0.7.0：パーティメンバー（SIM_PartySet）
 end
 
 -- ActionList
@@ -293,7 +293,7 @@ function SIM_Cast(id, a, tid)
     if SIM.argus.registerOnEntityCast then SIM.argus.registerOnEntityCast(id, a, 0) end
 end
 function SIM_Buff(id, bid, owner, dur, on)
-    local e = (id == Player.id) and Player or SIM.ents[id]
+    local e = (id == Player.id) and Player or SIM.ents[id] or (SIM.party and SIM.party[id])
     if not e then return end
     local key = bid..":"..owner
     if on then e.buffs[key] = { id = bid, ownerid = owner, duration = dur, name = "buff"..bid } else e.buffs[key] = nil end
@@ -302,3 +302,23 @@ function SIM_Party(mapid) EntityList.myparty = { { id = Player.id, mapid = mapid
 
 FFXIVMinionAction = { GetRepresentativeGCD = function(job) if job == 19 or job == 1 then return 9 end return nil end }
 ml_input_mgr = { registerFunction = function(t) SIM.hotkey = t return true end }
+
+-- v0.7.0：パーティメンバー（ポジション画面・対象 position・buff_gain の party）とマップエフェクト
+--   SIM_PartySet({ {id, name, job, here, alive}, ... })：自分（Player）も並びに入れてよい（id = Player.id）。
+--   here = false のメンバーは一覧（EntityList.myparty）にだけいて、EntityList:Get では取れない（遠い・別のエリア）
+--   既定の環境（SIM.party = nil）では今までと同じ
+function SIM_PartySet(list, mapid)
+    SIM.party = {}
+    local pml = {}
+    for i, m in ipairs(list) do
+        local id, name, job = m[1], m[2], m[3]
+        pml[#pml + 1] = { id = id, name = name, job = job, mapid = mapid or Player.localmapid }
+        if id ~= Player.id and m[4] ~= false then
+            SIM.party[id] = { id = id, name = name, job = job, chartype = 4, contentid = 0, alive = (m[5] ~= false),
+                              targetable = true, attackable = false, buffs = {}, hp = { current = 1, max = 1, percent = 100 } }
+        end
+    end
+    EntityList.myparty = pml
+end
+function SIM_PartyAlive(id, alive) local e = SIM.party and SIM.party[id] if e then e.alive = alive end end
+function SIM_MapEffect(a, b, c) if SIM.argus.registerOnMapEffect then SIM.argus.registerOnMapEffect(a, b, c) end end

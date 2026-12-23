@@ -100,6 +100,7 @@ class ReplayWithLogs:
         self.shift = {}           # プル番号 → 交戦開始からのずらし（ms）
         self.action_names = {}
         self.npc_names = {}
+        self.buff_names = {}      # 記録ログの name 列のバフ名（スレッド #12：デバフの分岐の名前）
         self.warnings = list(replay.warnings)
 
     def __getattr__(self, name):            # ほかは Replay と同じ
@@ -121,6 +122,27 @@ class ReplayWithLogs:
             if not any(p.start_ms <= ms <= p.end_ms for p in paired):
                 out.append((ms, eid, st))
         return sorted(out)
+
+
+    def trigger_events(self):
+        """
+        きっかけの材料（スレッド #11）：組になったプルは記録ログのもの（アドオンと同じ見え方）、組にならなかったプルはリプレイのもの
+        """
+        import copy as _copy
+        out = []
+        for idx, (lg, t0) in self.logs.items():
+            p = self._r.pulls[idx] if idx < len(self._r.pulls) else None
+            for ev in lg.trigger_events():
+                e2 = _copy.copy(ev)
+                e2.ms = t0 + (ev.ms - BASE_MS)
+                # そのプルの中だけ（記録ログの戦闘の前 30 秒は、前のプルの終わりに重なることがある）
+                if p is None or p.start_ms <= e2.ms <= p.end_ms:
+                    out.append(e2)
+        paired = [self._r.pulls[i] for i in self.logs if i < len(self._r.pulls)]
+        for ev in self._r.trigger_events():
+            if not any(p.start_ms <= ev.ms <= p.end_ms for p in paired):
+                out.append(ev)
+        return sorted(out, key=lambda e: e.ms)
 
 
 class LogWithBases:
@@ -219,6 +241,7 @@ def combine(replays: list, logs: list, unpair: set | None = None):
         p.engage_ms = t0
         w.action_names.update({k: v for k, v in lg.action_names.items() if k not in w.action_names})
         w.npc_names.update({k: v for k, v in lg.npc_names.items() if k not in w.npc_names})
+        w.buff_names.update({k: v for k, v in (getattr(lg, 'buff_names', None) or {}).items() if k not in w.buff_names})
     if hours and wrapped:
         wrapped[0].warnings.append('記録ログの時刻が、リプレイの時刻とちょうど %d 時間ずれていました（PC の時間帯の設定が、'
                                    '録画したときと違う？）。%d 時間ずらして組にしました' % (hours, hours))
@@ -256,4 +279,6 @@ def combine(replays: list, logs: list, unpair: set | None = None):
         for lg in logs:
             w.action_names.update({k: v for k, v in lg.action_names.items() if k not in w.action_names})
             w.npc_names.update({k: v for k, v in lg.npc_names.items() if k not in w.npc_names})
+            w.buff_names.update({k: v for k, v in (getattr(lg, 'buff_names', None) or {}).items() if k not in w.buff_names})
+        w.buff_names.update({k: v for k, v in (getattr(lg, 'buff_names', None) or {}).items() if k not in w.buff_names})
     return wrapped + rest, pairs

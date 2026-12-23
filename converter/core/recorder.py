@@ -180,6 +180,44 @@ class RecordLog:
                                     _num(r.get('target_id'), int) or 0))
         self._targetable = [(r['_ms'], r['_eid'], (r.get('v1') or '').strip() == '1')
                             for r in self.rows if r['kind'] == 'targetable' and r['_eid'] is not None]
+        self._trig = None
+        self.buff_names = {}
+        for r in self.rows:
+            name = (r.get('name') or '').strip()
+            if name and r['_aid'] is not None and r['kind'] == 'buff_gain':
+                self.buff_names.setdefault(r['_aid'], name)
+
+    def trigger_events(self) -> list:
+        """
+        きっかけの材料（スレッド #11。core/triggers.py）：cast_end・buff_gain・map_effect・appear・disappear の行。
+          buff_gain の付いた人は、ID がプレイヤー（< 0x40000000）なら 'self'（記録モードは自分と敵のバフだけ書く）
+          map_effect は v1 = 番号、v2 = 「状態1/状態2」
+        """
+        if self._trig is None:
+            from .triggers import TrigEvent
+            out = []
+            for r in self.rows:
+                k, eid, cid, aid = r['kind'], r['_eid'], r['_cid'], r['_aid']
+                if k == 'cast_end' and eid is not None and cid is not None and aid is not None:
+                    if eid >= ENEMY_ID_MIN:
+                        out.append(TrigEvent(r['_ms'], 'cast_end', (cid, aid), eid, cid))
+                elif k == 'buff_gain' and eid is not None and aid is not None:
+                    holder = 'self' if eid < ENEMY_ID_MIN else cid
+                    if holder is None:
+                        continue
+                    out.append(TrigEvent(r['_ms'], 'buff_gain', (holder, aid), eid, cid or 0,
+                                         source_id=_num(r.get('v2'), int) or 0, dur=_num(r.get('v1')) or 0.0))
+                elif k == 'map_effect':
+                    a = _num(r.get('v1'), int)
+                    bc = (r.get('v2') or '').strip().split('/')
+                    if a is None or len(bc) != 2:
+                        continue
+                    b, c = _num(bc[0], int), _num(bc[1], int)
+                    out.append(TrigEvent(r['_ms'], 'map_effect', (a, b, c)))
+                elif k in ('appear', 'disappear') and eid is not None and cid is not None and eid >= ENEMY_ID_MIN:
+                    out.append(TrigEvent(r['_ms'], 'entity_' + k, (cid,), eid, cid))
+            self._trig = out
+        return list(self._trig)
 
     # ------------------------------------------------------------------ Replay と同じ形
     @property

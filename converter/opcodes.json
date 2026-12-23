@@ -21,5 +21,19 @@
     "init_zone": "0x00ab",
     "spawn": "0x0176",
     "status": "0x015d"
+  },
+  "0xdb2c07": {
+    "actor_control": "0x0175",
+    "cast": "0x0324",
+    "despawn": "0x0325",
+    "effect1": "0x034a",
+    "effect16": "0x02bc",
+    "effect8": "0x0368",
+    "effect_result": "0x025d",
+    "init_zone": "0x00ca",
+    "map_effect": "0x014e",
+    "spawn": "0x012c",
+    "status": "0x0393",
+    "status_player": "0x009d"
   }
 }

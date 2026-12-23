@@ -39,22 +39,24 @@
 └─ RaidTimeline\
    ├─ RaidTimeline.lua
    ├─ module.def
+   ├─ icon\job\       （ジョブのアイコン。ポジションの画面）
    └─ timelines\
       ├─ 1323_draft.lua
       └─ 1325_draft.lua</code></pre>
     <code>logs</code>・<code>plans</code>・<code>wav</code> などのフォルダは、使ったときにアドオンが作ります。</li>
   <li><b>読み込み直す</b>
-    Lua を読み込み直す（または起動し直す）と、上のメニューに <b>RaidTimeline</b> が出ます。</li>
+    Lua を読み込み直す（または起動し直す）と、上のメニューの一覧に <b>RaidTimeline</b> が出ます。</li>
 </ol>
 
 <h2 id="menu">メニュー</h2>
-<p>メニューの <b>RaidTimeline</b> から 4 つの画面を開けます。</p>
+<p>上のメニューの一覧（ほかのアドオンと同じところ）の <b>RaidTimeline</b> にマウスを合わせると、右に 5 つの画面が出ます。</p>
 <table>
   <tr><th>メニュー</th><th>画面</th><th>使うとき</th></tr>
   <tr><td><code>Recorder</code></td><td>記録モード・設定</td><td>戦闘を記録する（変換ツールの材料）。</td></tr>
   <tr><td><code>Dry-run</code></td><td>ドライラン</td><td>タイムラインとプランで動かす。実行・音のスイッチ、判定の結果、各種の設定。</td></tr>
   <tr><td><code>Timeline</code></td><td>タイムライン表示</td><td>次に来る技を、残り時間のバーで見る。</td></tr>
   <tr><td><code>Plan</code></td><td>プラン編集</td><td>技ごとに、使うアクションや音を決める。</td></tr>
+  <tr><td><code>Position</code></td><td>ポジション</td><td>味方の MT〜D4 を、ジョブのアイコンを並べて決める。</td></tr>
 </table>
 <div class="tip">キーの割り当てに <b>RaidTimeline Pause</b> が増えます。キーを割り当てておくと、戦闘中に「実行」をすぐ一時停止・再開できます。</div>
 

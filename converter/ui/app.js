@@ -18,7 +18,7 @@ const KIND_LABEL = { replay: 'リプレイ結果', record: '記録ログ結果',
 const KIND_BADGE = { replay: 'badge-primary', record: 'badge-secondary', combined: 'badge-info', file: 'badge-accent' };
 const SLOT_KIND = {
   stable: ['安定', 'badge-success'], partial: ['一部', 'badge-warning'], branch: ['分岐', 'badge-info'],
-  swap: ['入れ替わり', 'badge-error'], file: ['', ''],
+  swap: ['入れ替わり', 'badge-error'], file: ['', ''], buff: ['デバフ', 'badge-accent'],
 };
 
 // ------------------------------------------------------------ Python を呼ぶ
@@ -200,6 +200,7 @@ function render() {
   if (!t) return;
   renderSources(t);
   renderPhaseCard(t);
+  renderTrigCard(t);
   renderEntities(t);
   renderWarnings(t);
   renderPhases(t);
@@ -386,14 +387,28 @@ function trigText(tr, v) {
   if (!tr) return '';
   if (tr.type === 'combat_start') return '戦闘開始';
   const who = tr.entity || '';
-  if (tr.type === 'cast_start') return `${who} が ${[].concat(tr.action).join('/')} を詠唱${tr.nth ? '（' + tr.nth + ' 回目）' : ''}`;
-  if (tr.type === 'targetable') return `${who} がターゲット${tr.state ? '可' : '不可'}になった${tr.nth ? '（' + tr.nth + ' 回目）' : ''}`;
+  const nth = tr.nth ? '（' + tr.nth + ' 回目）' : '';
+  if (tr.type === 'cast_start') return `${who} が ${[].concat(tr.action).join('/')} を詠唱${nth}`;
+  if (tr.type === 'targetable') return `${who} がターゲット${tr.state ? '可' : '不可'}になった${nth}`;
   if (tr.type === 'hp_below') return `${who} の HP が ${tr.percent}% 以下`;
+  // スレッド #11：新しい種類と any・all
+  if (tr.type === 'cast_end') return `${who} が ${[].concat(tr.action).join('/')} を使った${nth}`;
+  if (tr.type === 'buff_gain') return `${tr.on === 'self' || !tr.on ? '自分' : tr.on} にバフ ${[].concat(tr.buff).join('/')} が付いた${nth}`;
+  if (tr.type === 'map_effect') return `マップエフェクト ${tr.a}${tr.b != null ? '（' + tr.b + '/' + (tr.c ?? '*') + '）' : ''}${nth}`;
+  if (tr.type === 'entity_appear') return `${who} が出た${nth}`;
+  if (tr.type === 'entity_disappear') return `${who} が消えた${nth}`;
+  if (tr.type === 'any') return 'どれか：' + (tr.of || []).map((x) => trigText(x, v)).join(' ／ ');
+  if (tr.type === 'all') return '全部' + (tr.within ? `（${tr.within} 秒以内）` : '') + '：' + (tr.of || []).map((x) => trigText(x, v)).join(' ＋ ');
   return JSON.stringify(tr);
 }
 
+const TRIG_TYPES = ['cast_end', 'buff_gain', 'map_effect', 'entity_appear', 'entity_disappear'];
+
 function splitText(x, v) {
   const cid = x.contentid;
+  if (TRIG_TYPES.includes(x.type)) return `${x.text || x.type}${x.nth ? '（' + x.nth + ' 回目）' : ''}（${x.at} 秒ごろ）`;
+  if (x.type === 'any') return 'どれか：' + (x.of || []).map((y) => splitText(y, v)).join(' ／ ');
+  if (x.type === 'all') return '全部' + (x.within ? `（${x.within} 秒以内）` : '') + '：' + (x.of || []).map((y) => splitText(y, v)).join(' ＋ ');
   if (x.type === 'targetable') return `${cid} がターゲット${x.state ? '可に戻った' : '不可'}（${x.anywhere ? (x.nth || 1) + ' 回目・どこで来ても' : x.at + ' 秒ごろ'}）`;
   if (x.type === 'hp_below') return `${cid} の HP が ${x.percent}% 以下`;
   if (x.anywhere) return `${cid} が ${[].concat(x.action).join('/')} を詠唱（${x.nth > 1 ? x.nth + ' 回目' : '1 回目'}・どこで来ても）`;
@@ -407,6 +422,128 @@ function candText(c) {
   if (c.kind === 'retargetable') return `${who} がターゲット可に戻った：${tm}`;
   if (c.kind === 'hp_stop') return `${who} の HP が止まった：${tm}${Object.keys(c.hp || {}).length ? '（HP ' + Object.entries(c.hp).map(([k, x]) => k + '=' + x + '%').join(' ') + '）' : ''}${Object.keys(c.hp || {}).length > 1 && c.hp_percent == null ? '。HP がプルでばらばら（HP ではなく時刻で移っている）' : ''}`;
   return `${who} が途中から詠唱 ${c.actions.join('/')}：${tm}${c.adopted ? '（採用 ' + c.phase + '）' : ''}`;
+}
+
+// ---- ほかのきっかけ（スレッド #11：マップエフェクト・バフ・技の発動・出現・消滅。区切りと同期点の候補）
+const TRIG_FILTER = [
+  ['', 'すべて'], ['map_effect', 'マップエフェクト'], ['buff_enemy', '敵のバフ'], ['buff_self', '自分のデバフ'],
+  ['cast_end', '技の発動'], ['entity_appear', '出現'], ['entity_disappear', '消滅'],
+];
+
+function trigMatch(c, f) {
+  if (!f) return true;
+  if (f === 'buff_enemy') return c.type === 'buff_gain' && c.trigger.on !== 'self';
+  if (f === 'buff_self') return c.type === 'buff_gain' && c.trigger.on === 'self';
+  return c.type === f;
+}
+
+function trigSpec(c) {
+  return { type: c.type, key: c.key, nth: c.write_nth ? c.nth : null, at: c.median, text: c.text };
+}
+
+function renderTrigCard(t) {
+  const v = t.view;
+  const cands = v.trig_candidates || [];
+  $('trigCard').classList.toggle('hidden', v.kind === 'file');
+  if (v.kind === 'file') return;
+  t.trigSel ||= new Set();
+  const f = t.trigFilter || '';
+  const q = (t.trigQuery || '').trim();
+  const shown = cands.filter((c) => trigMatch(c, f) && (!q || (c.text + ' ' + c.id).includes(q)));
+  let h = `<p class="text-xs opacity-70">どのプルでも同じ回数目が 1 秒以内に来たものです（${cands.length} 件）。「分ける」で次のフェーズのきっかけに、
+    チェックを付けて下のボタンで「どれか」「全部」のきっかけにできます。同期点はイベントの一覧の下で選べます。</p>`;
+  if (!cands.length) {
+    h += '<p class="text-xs opacity-60">候補がありません（記録ログ・リプレイにマップエフェクト・バフ・技の発動などが無いか、プルによって時刻がそろっていません）。</p>';
+    $('trigBody').innerHTML = h;
+    return;
+  }
+  h += `<div class="flex items-center gap-1"><select id="trigF" class="select select-xs w-36 shrink-0">${TRIG_FILTER.map(([k, l]) =>
+    `<option value="${k}" ${k === f ? 'selected' : ''}>${l}（${cands.filter((c) => trigMatch(c, k)).length}）</option>`).join('')}</select>
+    <input id="trigQ" class="input input-xs flex-1 min-w-16" placeholder="絞り込み（ID・名前）" value="${esc(q)}"></div>`;
+  h += '<div class="flex flex-col gap-0.5 max-h-80 overflow-y-auto">';
+  for (const c of shown) {
+    const tm = Object.entries(c.times).map(([k, x]) => k + '=' + x).join(' ');
+    h += `<div class="flex items-center gap-1" title="${esc(c.text + (c.write_nth ? '（' + c.nth + ' 回目）' : '') + '\n' + tm + (c.caution ? '\n' + c.caution : ''))}">
+      <input type="checkbox" class="checkbox checkbox-xs tcSel" data-id="${esc(c.id)}" ${t.trigSel.has(c.id) ? 'checked' : ''}>
+      <span class="mono text-xs opacity-70 w-12 text-right">${c.median}</span>
+      <span class="text-xs flex-1 min-w-0 truncate">${c.caution ? '<span class="text-warning">⚠</span> ' : ''}${esc(c.text)}${c.write_nth ? '（' + c.nth + ' 回目）' : ''}</span>
+      <span class="mono text-xs opacity-50">±${c.spread}</span>
+      <button class="btn btn-xs btn-ghost tcAdd" data-id="${esc(c.id)}">分ける</button></div>`;
+  }
+  h += '</div>';
+  const n = t.trigSel.size;
+  h += `<div class="flex flex-wrap items-center gap-1 mt-1"><span class="text-xs opacity-70">選んだ ${n} 件を</span>
+    <button id="tcAny" class="btn btn-xs" ${n < 2 ? 'disabled' : ''} title="どれか 1 つが来たら次のフェーズ（一番早いもの）">どれか（any）で分ける</button>
+    <button id="tcAll" class="btn btn-xs" ${n < 2 ? 'disabled' : ''} title="全部がそろったら次のフェーズ（一番遅いもの）">全部（all）で分ける</button>
+    <input id="tcWithin" class="input input-xs w-12 mono" placeholder="秒" value="${esc(t.trigWithin ?? '')}" title="全部（all）：この秒数の中でそろったときだけ（空なら何秒でも）">
+    <span class="text-xs opacity-70">秒以内</span>
+    ${n ? '<button id="tcClear" class="btn btn-xs btn-ghost">選択を外す</button>' : ''}</div>`;
+  $('trigBody').innerHTML = h;
+  $('trigF').onchange = () => { t.trigFilter = $('trigF').value; renderTrigCard(t); };
+  $('trigQ').onchange = () => { t.trigQuery = $('trigQ').value; renderTrigCard(t); };
+  $('trigBody').querySelectorAll('.tcSel').forEach((c) => c.onchange = () => {
+    if (c.checked) t.trigSel.add(c.dataset.id); else t.trigSel.delete(c.dataset.id);
+    renderTrigCard(t);
+  });
+  const byId = (id) => cands.find((c) => c.id === id);
+  $('trigBody').querySelectorAll('.tcAdd').forEach((b) => b.onclick = () => {
+    const s = currentSplits(v); s.push(trigSpec(byId(b.dataset.id))); reanalyze({ splits: s });
+  });
+  const comp = (type) => {
+    const subs = [...t.trigSel].map(byId).filter(Boolean).map(trigSpec);
+    if (subs.length < 2) { toast('2 つ以上選んでください', 'warning'); return; }
+    const sp = { type, of: subs, at: type === 'any' ? Math.min(...subs.map((x) => x.at)) : Math.max(...subs.map((x) => x.at)) };
+    if (type === 'all') {
+      const w = ($('tcWithin').value || '').trim();
+      if (w !== '' && !(Number(w) > 0)) { toast('秒は 0 より大きい数で入れてください', 'warning'); return; }
+      if (w !== '') sp.within = Number(w);
+      t.trigWithin = w;
+    }
+    t.trigSel = new Set();
+    const s = currentSplits(v); s.push(sp); reanalyze({ splits: s });
+  };
+  $('tcAny').onclick = () => comp('any');
+  $('tcAll').onclick = () => comp('all');
+  if ($('tcClear')) $('tcClear').onclick = () => { t.trigSel = new Set(); renderTrigCard(t); };
+}
+
+// フェーズの下：新しい種類のきっかけの同期点（自動で選んだものはオン）
+// デバフの分岐の候補（1 種類か「なし」。スレッド #12）：オンにしたらイベントとして書く
+function buffName(v, b) { return (v.buff_names || {})[b] || ''; }
+function buffCandBox(t, ph) {
+  const cs = ph._buff_cands || [];
+  if (!cs.length) return '';
+  const on = (c) => (t.edits.events[c.id] || {}).off === false;
+  const n = cs.filter(on).length;
+  let h = `<details class="text-xs" ${n ? 'open' : ''}><summary class="cursor-pointer opacity-80">自分のデバフの候補（1 種類か、付かないプルがあるもの：${cs.length} 件・使う ${n} 件）</summary>
+    <div class="opacity-60 mt-1">失敗で付くデバフ（被ダメージ増加など）のこともあるので、最初は使いません。使うものだけオンにしてください。</div>
+    <div class="flex flex-col gap-0.5 mt-1 max-h-64 overflow-y-auto">`;
+  for (const c of cs) {
+    const ids = [].concat(c.match.buff);
+    h += `<label class="flex items-center gap-2 cursor-pointer" title="${esc(c._comment || '')}">
+      <input type="checkbox" class="toggle toggle-xs bcOn" data-e="${esc(c.id)}" ${on(c) ? 'checked' : ''}>
+      <span class="mono w-12 text-right">${Number(c.t).toFixed(1)}</span>
+      <span class="flex-1">${ids.map((b) => esc(buffName(t.view, b) || String(b)) + '<span class="mono opacity-50">（' + b + '）</span>').join(' / ')} か なし</span>
+      <span class="mono opacity-50">${c._info.seen}/${c._info.reached}・±${c._info.spread}</span></label>`;
+  }
+  return h + '</div></details>';
+}
+
+function trigSyncBox(t, ph) {
+  const cs = ph._trig_cands || [];
+  if (!cs.length) return '';
+  const on = (c) => (t.edits.syncs[c.id] !== undefined ? t.edits.syncs[c.id] : !!c.auto);
+  const n = cs.filter(on).length;
+  let h = `<details class="text-xs" ${n ? 'open' : ''}><summary class="cursor-pointer opacity-80">ほかのきっかけの同期点（候補 ${cs.length} 件・使う ${n} 件）</summary>
+    <div class="flex flex-col gap-0.5 mt-1 max-h-64 overflow-y-auto">`;
+  for (const c of cs) {
+    h += `<label class="flex items-center gap-2 cursor-pointer" title="${esc(c.caution || '')}">
+      <input type="checkbox" class="toggle toggle-xs tsSync" data-id="${esc(c.id)}" ${on(c) ? 'checked' : ''}>
+      <span class="mono w-12 text-right">${Number(c.t).toFixed(1)}</span>
+      <span class="flex-1">${c.caution ? '<span class="text-warning">⚠</span> ' : ''}${esc(c.text)}${c.on.nth ? '（' + c.on.nth + ' 回目）' : ''}</span>
+      <span class="mono opacity-50">±${c.spread}</span>${c.auto ? '<span class="badge badge-xs">自動</span>' : ''}</label>`;
+  }
+  return h + '</div></details>';
 }
 
 // ---- 敵
@@ -464,7 +601,9 @@ function renderPhases(t) {
       </tr></thead><tbody>`;
     for (const ev of ph.events) h += eventRow(t, ph, ev, offEnt);
     h += '</tbody></table></div>';
-    const extra = ph.syncs.filter((s) => !s._event);
+    h += buffCandBox(t, ph);
+    h += trigSyncBox(t, ph);
+    const extra = ph.syncs.filter((s) => !s._event && !s._trig);
     if (extra.length) {
       h += `<div class="text-xs opacity-70">イベントに結び付かない同期点（そのまま書きます）：${extra.map((s) => esc(trigText(s.on, v)) + ' t=' + s.t).join(' ／ ')}</div>`;
     }
@@ -488,7 +627,13 @@ function eventRow(t, ph, ev, offEnt) {
   const tol = ed.tolerance !== undefined ? ed.tolerance : (ev.tolerance ?? '');
   const byPull = info.by_pull ? Object.entries(info.by_pull).map(([k, x]) => k + ': ' + (x ? x.t + 's ' + x.actions.join('+') : '—')).join('\n') : '';
   const editableActs = ['branch', 'swap', 'file'].includes(info.kind);
-  const actCells = acts.map((a) => `<div class="flex items-center gap-1">
+  const isBuff = (ev.match || {}).buff !== undefined;
+  const buffs = isBuff ? [].concat(ed.buffs || ev.match.buff) : [];
+  const actCells = isBuff
+    ? buffs.map((b) => `<div class="flex items-center gap-1"><span class="mono text-xs opacity-70 w-12">${b}</span>
+        <span class="text-xs">${esc(buffName(v, b) || '')}</span></div>`).join('') +
+      `<input class="input input-xs w-full mono mt-1 evBuffs" data-e="${ev.id}" value="${buffs.join(',')}" title="照合するデバフ（カンマ区切り。自分にどれか 1 つが付けば照合。どれも付かなければ「なし」）">`
+    : acts.map((a) => `<div class="flex items-center gap-1">
       <span class="mono text-xs opacity-70 w-12">${a}</span>
       <input class="input input-xs w-52 actName" data-a="${a}" value="${esc(actName(t, a))}" placeholder="技名"></div>`).join('');
   return `<tr class="${off ? 'ev-off' : ''}" title="${esc(byPull)}">
@@ -498,17 +643,17 @@ function eventRow(t, ph, ev, offEnt) {
     <td>${kl ? `<span class="badge badge-xs ${kb}">${kl}</span>` : ''}${info.partner ? `<div class="text-xs opacity-60 mono">↔${esc(info.partner)}</div>` : ''}</td>
     <td class="mono text-xs ${info.spread > 1 ? 'text-warning' : 'opacity-70'}">${info.spread ?? ''}</td>
     <td class="mono text-xs opacity-70">${info.seen != null ? info.seen + '/' + info.reached : ''}</td>
-    <td class="mono text-xs">${esc((ev.match || {}).entity || '')}${info.real === false ? '<div class="opacity-50">発射役など</div>' : ''}</td>
-    <td class="ev-act">${actCells}${editableActs ? `<input class="input input-xs w-full mono mt-1 evActs" data-e="${ev.id}" value="${acts.join(',')}" title="照合するアクション（カンマ区切り。どれか 1 つが来れば照合）">` : ''}</td>
+    <td class="mono text-xs">${isBuff ? '<span title="自分に付くデバフ（付いた時＝詠唱開始、切れる時＝着弾）">自分</span>' : esc((ev.match || {}).entity || '')}${info.real === false ? '<div class="opacity-50">発射役など</div>' : ''}</td>
+    <td class="ev-act">${actCells}${editableActs && !isBuff ? `<input class="input input-xs w-full mono mt-1 evActs" data-e="${ev.id}" value="${acts.join(',')}" title="照合するアクション（カンマ区切り。どれか 1 つが来れば照合）">` : ''}</td>
     <td class="ev-name"><input class="input input-xs w-44 evName" data-e="${ev.id}" value="${esc(ed.name ?? (isProvisional(ev.name) ? '' : ev.name))}" placeholder="${esc(ev.name)}"></td>
     <td>${syncBox}</td>
     <td><input class="input input-xs w-14 mono evTol" data-e="${ev.id}" value="${esc(tol)}" placeholder="5"></td>
-    <td><div class="flex flex-col items-start gap-0.5">${v.kind !== 'file' && ph.events.indexOf(ev) > 0 ? `<button class="btn btn-ghost btn-xs evSplit whitespace-nowrap" data-e="${ev.id}" title="この詠唱から次のフェーズにする">分ける</button>` : ''}${v.kind !== 'file' && info.kind === 'branch' ? `<button class="btn btn-ghost btn-xs evRoute whitespace-nowrap" data-e="${ev.id}" title="来たアクションごとに別のフェーズにする（秒数に関係なく、そのアクションが来たところから）。流れが枝分かれする戦闘用。ランダムで技が変わるだけなら使わない">流れで分ける</button>` : ''}</div></td>
+    <td><div class="flex flex-col items-start gap-0.5">${v.kind !== 'file' && !isBuff && ph.events.indexOf(ev) > 0 ? `<button class="btn btn-ghost btn-xs evSplit whitespace-nowrap" data-e="${ev.id}" title="この詠唱から次のフェーズにする">分ける</button>` : ''}${v.kind !== 'file' && info.kind === 'branch' ? `<button class="btn btn-ghost btn-xs evRoute whitespace-nowrap" data-e="${ev.id}" title="来たアクションごとに別のフェーズにする（秒数に関係なく、そのアクションが来たところから）。流れが枝分かれする戦闘用。ランダムで技が変わるだけなら使わない">流れで分ける</button>` : ''}</div></td>
   </tr>`;
 }
 
 // 「38383 #1」「36335/38513 #1」「38345+38346 #1」の形（変換ツールが付けた仮名）
-const isProvisional = (n) => /^[\d/+]+ #\d+$/.test(String(n || ''));
+const isProvisional = (n) => /^[\d/+]+ #\d+$/.test(String(n || '')) || /^buff [\d/]+ #\d+$/.test(String(n || ''));
 
 function bindPhases(t) {
   const box = $('phasesBox');
@@ -531,6 +676,14 @@ function bindPhases(t) {
     box.querySelectorAll(`.actName[data-a="${i.dataset.a}"]`).forEach((o) => { if (o !== i) o.value = i.value; });
   });
   box.querySelectorAll('.evSync').forEach((c) => c.onchange = () => { t.edits.syncs[c.dataset.e] = c.checked; });
+  // デバフの分岐（スレッド #12）
+  box.querySelectorAll('.bcOn').forEach((c) => c.onchange = () => { ev(c.dataset.e).off = !c.checked; renderPhases(t); });
+  box.querySelectorAll('.evBuffs').forEach((i) => i.onchange = () => {
+    const xs = i.value.split(/[,\s/]+/).filter(Boolean).map(Number);
+    if (!xs.length || xs.some((x) => !Number.isInteger(x) || x <= 0)) { toast('デバフの ID をカンマ区切りの数で入れてください', 'warning'); return; }
+    ev(i.dataset.e).buffs = xs; renderPhases(t);
+  });
+  box.querySelectorAll('.tsSync').forEach((c) => c.onchange = () => { t.edits.syncs[c.dataset.id] = c.checked; });
   box.querySelectorAll('.evSplit').forEach((b) => b.onclick = () => {
     const v = t.view;
     const e = v.tl.phases.flatMap((p) => p.events).find((x) => x.id === b.dataset.e);
@@ -625,14 +778,19 @@ function openSettings() {
   $('sLuamods').value = s.luamods || '';
   $('sReplay').value = s.replay_dir || '';
   $('sAuthor').value = s.author || '';
+  $('sGame').value = s.game_dir || '';
   const n = S.info?.names || {};
+  const g = n.game || {};
   $('sInfo').textContent = `timelines: ${S.info?.timelines_dir}\n名前辞書: 技 ${n.actions ?? 0}・敵 ${n.npcs ?? 0}` +
-    ((n.bad_actions || []).length ? `（actions.lua に読めない行 ${n.bad_actions.join(',')}）` : '');
+    ((n.bad_actions || []).length ? `（actions.lua に読めない行 ${n.bad_actions.join(',')}）` : '') +
+    '\nゲームのデータ: ' + (g.ok ? `版 ${g.version}・技 ${g.actions}・敵 ${g.npcs}・バフ ${g.buffs}`
+      : (g.error ? '読めません（' + g.error + '）' : (s.game_dir === '-' ? '使わない' : '見つかりません')));
   $('dlgSettings').showModal();
 }
 
 async function saveSettings() {
-  const info = await call('set_settings', { luamods: $('sLuamods').value, replay_dir: $('sReplay').value, author: $('sAuthor').value });
+  const info = await call('set_settings', { luamods: $('sLuamods').value, replay_dir: $('sReplay').value, author: $('sAuthor').value,
+                                             game_dir: $('sGame').value });
   if (!info) return;
   S.info = info;
   $('dlgSettings').close();

@@ -106,6 +106,35 @@ def timeline_filename(analysis: Analysis, name: str) -> str:
 
 # ====================================================================== タイムラインの組み立て
 
+TRIG_ON_KEYS = ('self', 'party', 'MT', 'ST', 'H1', 'H2', 'D1', 'D2', 'D3', 'D4')
+
+
+def trigger_entity_keys(tr) -> set:
+    """きっかけが使う entities のキー（entity・buff_gain の on（敵のキー）・any / all の中のもの。スレッド #11）"""
+    out = set()
+    if not isinstance(tr, dict):
+        return out
+    if tr.get('entity'):
+        out.add(tr['entity'])
+    if tr.get('type') == 'buff_gain' and tr.get('on') and tr['on'] not in TRIG_ON_KEYS:
+        out.add(tr['on'])
+    for sub in tr.get('of') or []:
+        out |= trigger_entity_keys(sub)
+    return out
+
+
+def buff_event(b: dict) -> dict:
+    """デバフの分岐（スレッド #12。core/analyze._buff_events の 1 つ）→ タイムラインのイベント"""
+    ids = list(b['buffs'])
+    ev = dict(id=b['id'], name=b['name'], t=sec(b['t']), cast=sec(b['cast']),
+              match=dict(buff=ids[0] if len(ids) == 1 else ids, on='self'), tolerance=sec(b['tolerance']))
+    ev['_comment'] = b['comment']
+    ev['_info'] = dict(kind='buff', spread=b['spread'], seen=b['seen'], reached=b['reached'], by_pull=b['by_pull'],
+                       sync_ok=False, sync_nth=None, auto_sync=False, buffs=ids, buff_names=dict(b['names']),
+                       candidate=not b['auto'])
+    return ev
+
+
 def _action_value(acts):
     acts = list(acts)
     return acts[0] if len(acts) == 1 else acts
@@ -134,6 +163,7 @@ def build_timeline(analysis: Analysis, name: str = 'draft', title: str | None = 
         meta.pop('gameBuild')
 
     used_keys = set()
+    buff_names = {}
     phases = []
     for ph in analysis.phases:
         events, syncs = [], []
@@ -160,11 +190,34 @@ def build_timeline(analysis: Analysis, name: str = 'draft', title: str | None = 
                     on['nth'] = s.nth
                 syncs.append(dict(on=on, t=sec(s.t), window=sec(10.0),
                                   _comment='候補（%s）' % _sync_reason(s.sync), _event=s.event_id))
+        # 新しい種類のきっかけの同期点（スレッド #11）：自動で選んだものだけ書く。ほかは画面で足せる（_trig_cands）
+        cands = []
+        for x in getattr(ph, 'trig_syncs', None) or []:
+            c = dict(x)
+            c['on'] = dict(x['on'])
+            cands.append(c)
+            if include_syncs and x.get('auto'):
+                syncs.append(dict(on=dict(x['on']), t=sec(x['t']), window=sec(10.0),
+                                  _comment='候補（%s・ばらつき %.1f）' % (x['text'], x['spread']), _trig=x['id']))
+                used_keys.update(trigger_entity_keys(x['on']))
+        syncs.sort(key=lambda sy: float(sy['t']))
+        # デバフの分岐（スレッド #12）：2 種類以上は書く。1 種類か「なし」は候補（画面でオンにしたら書く）
+        bcands = []
+        for b in getattr(ph, 'buff_events', None) or []:
+            ev = buff_event(b)
+            if b['auto']:
+                # 時刻の順の位置に入れる（詠唱のイベントの並びは変えない）
+                i = len(events)
+                while i > 0 and float(events[i - 1]['t']) > float(ev['t']):
+                    i -= 1
+                events.insert(i, ev)
+            else:
+                bcands.append(ev)
+            buff_names.update(b['names'])
         trig = dict(ph.trigger)
-        if 'entity' in trig:
-            used_keys.add(trig['entity'])
+        used_keys.update(trigger_entity_keys(trig))
         phases.append(dict(id=ph.id, name=ph.name, trigger=trig, events=events, syncs=syncs,
-                           _comment=_phase_comment(ph, analysis)))
+                           _comment=_phase_comment(ph, analysis), _trig_cands=cands, _buff_cands=bcands))
 
     entities = {}
     for key, e in analysis.entities.items():
@@ -174,12 +227,31 @@ def build_timeline(analysis: Analysis, name: str = 'draft', title: str | None = 
         if e.get('select'):
             ent['select'] = dict(e['select'])
         bases = ','.join(str(b) for b in e.get('bases', []))
-        ent['_comment'] = ('本物の敵（攻撃を受けた）bNpcBase %s, 最大HP %d' % (bases, e.get('max_hp', 0))
-                           if e.get('real') else
-                           '詠唱だけする敵（発射役など・攻撃されない）bNpcBase %s' % bases)
+        if e.get('real'):
+            ent['_comment'] = '本物の敵（攻撃を受けた）bNpcBase %s, 最大HP %d' % (bases, e.get('max_hp', 0))
+        elif e.get('trig'):
+            ent['_comment'] = 'きっかけに使う敵（詠唱しない・攻撃されない）'
+        else:
+            ent['_comment'] = '詠唱だけする敵（発射役など・攻撃されない）bNpcBase %s' % bases
         entities[key] = ent
 
-    return dict(format=FORMAT_VERSION, meta=meta, entities=entities, phases=phases)
+    out = dict(format=FORMAT_VERSION, meta=meta, entities=entities, phases=phases)
+    used_buffs = timeline_buff_ids(out)
+    if used_buffs:
+        out['buffs'] = {b: buff_names[b] for b in sorted(used_buffs) if buff_names.get(b)}
+    return out
+
+
+def timeline_buff_ids(tl: dict) -> set:
+    """イベントの match.buff に出てくるバフ ID（スレッド #12）"""
+    ids = set()
+    for ph in tl.get('phases') or []:
+        for ev in ph.get('events') or []:
+            b = (ev.get('match') or {}).get('buff')
+            if b is None:
+                continue
+            ids.update(b if isinstance(b, (list, tuple)) else [b])
+    return {int(x) for x in ids}
 
 
 def _event_comment(s: Slot, analysis: Analysis) -> str:
@@ -277,6 +349,13 @@ def render_timeline(analysis: Analysis | None = None, tl: dict | None = None, he
         w(INDENT + 'actions = {')
         for k in sorted(tl['actions']):
             w(INDENT * 2 + '[%d] = %s,' % (int(k), lua_str(str(tl['actions'][k]))))
+        w(INDENT + '},')
+        w('')
+    if tl.get('buffs'):
+        # バフ ID → 名前（デバフの分岐の表示用。スレッド #12）
+        w(INDENT + 'buffs = {')
+        for k in sorted(tl['buffs']):
+            w(INDENT * 2 + '[%d] = %s,' % (int(k), lua_str(str(tl['buffs'][k]))))
         w(INDENT + '},')
         w('')
     w(INDENT + 'entities = {')

@@ -40,7 +40,9 @@ from core.luatable import parse_file as parse_luafile
 from core.plan_migrate import (timeline_events, entity_key_map, preview_plan, apply_plan,
                                 PlanMigrateError)
 from core.names import NameBook, merge_names
-from export.timeline_lua import build_timeline, render_timeline, safe_name, lua_value
+from core.gamedata import find_game_dir
+from export.timeline_lua import (build_timeline, render_timeline, safe_name, lua_value, trigger_entity_keys,
+                                 timeline_buff_ids)
 from export.csv import pull_result
 from ui.version import VERSION
 
@@ -198,7 +200,7 @@ class Tab:
 class Session:
     def __init__(self, settings_file: str | None = SETTINGS_FILE):
         self.settings_file = settings_file
-        self.settings = dict(luamods='', replay_dir='', author='')
+        self.settings = dict(luamods='', replay_dir='', author='', game_dir='')
         if settings_file and os.path.exists(settings_file):
             try:
                 with open(settings_file, encoding='utf-8') as f:
@@ -211,6 +213,9 @@ class Session:
             self.settings['luamods'] = find_luamods() or self.settings.get('luamods') or DEFAULT_LUAMODS
         if not (self.settings.get('replay_dir') and os.path.isdir(self.settings['replay_dir'])):
             self.settings['replay_dir'] = default_replay_dir()
+        # ゲームのフォルダ（…\game。名前をデータファイルから読む。スレッド #12）：無ければよくある場所を探す。「-」なら使わない
+        if self.settings.get('game_dir') != '-' and not find_game_dir(self.settings.get('game_dir') or None):
+            self.settings['game_dir'] = find_game_dir() or ''
         self.tabs: dict[str, Tab] = {}
         self._n = 0
         # opcode の保存ファイル：exe のときは exe の隣（書き込めるところ）
@@ -229,7 +234,7 @@ class Session:
             pass
 
     def set_settings(self, **kw) -> dict:
-        for k in ('luamods', 'replay_dir', 'author'):
+        for k in ('luamods', 'replay_dir', 'author', 'game_dir'):
             if k in kw and kw[k] is not None:
                 self.settings[k] = str(kw[k])
         self.save_settings()
@@ -249,7 +254,9 @@ class Session:
         return os.path.join(self.settings['luamods'], 'names')
 
     def reload_names(self):
-        self.names = NameBook(self.names_dir if os.path.isdir(self.names_dir) else None)
+        gd = self.settings.get('game_dir') or ''
+        gd = None if gd == '-' else find_game_dir(gd or None)      # 空なら探す
+        self.names = NameBook(self.names_dir if os.path.isdir(self.names_dir) else None, game_dir=gd)
 
     def info(self) -> dict:
         return dict(version=VERSION, settings=dict(self.settings), timelines_dir=self.timelines_dir, logs_dir=self.logs_dir,
@@ -280,6 +287,7 @@ class Session:
                 errs.append('%s: %s' % (os.path.basename(p), e))
         if not srcs:
             raise SessionError('読めませんでした：' + ' / '.join(errs))
+        srcs, errs = _same_content(srcs, errs, 'リプレイ')
         self.store.save()
         t = self._new_tab('replay', [s.path for s in srcs])
         t.sources = srcs
@@ -300,6 +308,7 @@ class Session:
                 errs.append(str(e))
         if not srcs:
             raise SessionError('読めませんでした：' + ' / '.join(errs))
+        srcs, errs = _same_content(srcs, errs, '記録ログ')
         t = self._new_tab('record', [s.path for s in srcs])
         t.sources = srcs
         t.load_warnings = errs
@@ -454,9 +463,20 @@ class Session:
                 n = getattr(s, 'npc_names', {}).get(cid) or n
             if n:
                 npcs[key] = n
+        # デバフの名前（スレッド #12）：タイムラインの buffs ＞ 解析の名前（記録ログの name 列）＞ 名前辞書
+        bnames = {}
+        for ph in tl['phases']:
+            for ev in list(ph['events']) + list(ph.get('_buff_cands') or []):
+                for b in (ev.get('_info') or {}).get('buffs') or []:
+                    n = ((ev.get('_info') or {}).get('buff_names') or {}).get(b)
+                    if not _buff_name_ok(b, n):
+                        n = self.names.buffs.get(b)      # 名前辞書（記録モードが書く names\buffs.lua）
+                    if _buff_name_ok(b, n):
+                        bnames[b] = n
+        bnames.update({int(k): v for k, v in (tl.get('buffs') or {}).items() if _buff_name_ok(k, v)})
         out = dict(id=t.id, kind=t.kind, title=t.title, paths=t.paths, mapid=mapid,
                    tl=tl, action_names=names, npc_names=npcs, warnings=list(t.load_warnings),
-                   options=dict(t.options))
+                   options=dict(t.options), buff_names=bnames)
         if t.kind == 'file':
             out['fname'] = os.path.basename(t.paths[0])
             out['dest'] = os.path.dirname(os.path.abspath(t.paths[0]))
@@ -506,6 +526,8 @@ class Session:
                                   name=self._npc(t, c.contentid)) for c in an.phase_candidates]
         out['phases_info'] = [dict(id=ph.id, starts={k: round(v / 1000, 1) for k, v in ph.starts.items()})
                               for ph in an.phases]
+        # 新しい種類のきっかけの候補（スレッド #11）：区切り（分ける・any / all）に使う
+        out['trig_candidates'] = [c.to_dict() for c in an.trigger_candidates]
         out['pull_labels'] = an.pull_labels()
         out['pairs'] = list(t.pairs)
         out['default_name'] = 'draft'
@@ -535,7 +557,8 @@ class Session:
             meta = edits.setdefault('meta', {})
             if not str(meta.get('name') or '').strip() and v.get('default_title'):
                 meta['name'] = v['default_title']
-        return apply_edits(t.base, edits, v['action_names'], kind=t.kind, author=self.settings.get('author', ''))
+        return apply_edits(t.base, edits, v['action_names'], kind=t.kind, author=self.settings.get('author', ''),
+                           buff_names=v.get('buff_names'))
 
     def render(self, tid: str, edits: dict | None) -> str:
         t = self._tab(tid)
@@ -720,6 +743,24 @@ class Session:
                              for r in p['entries'] if r['kind'] == 'missing'])
 
 
+def _same_content(srcs: list, errs: list, what: str):
+    """
+    別のコンテンツ（mapid）のファイルが混ざっていたら、いちばん多いコンテンツのものだけを使う（スレッド #11。
+    ユーザーの要望：関係のないプルは自動で除く）。外したファイルは注意に書く。同じコンテンツの別の戦闘・短いプル・
+    敵を攻撃していないプルは、解析（core/analyze.py）が除く
+    """
+    maps = [s.mapid for s in srcs if s.mapid]
+    if len(set(maps)) <= 1:
+        return srcs, errs
+    main = max(set(maps), key=lambda m: (maps.count(m), -maps.index(m)))
+    keep = [s for s in srcs if s.mapid in (main, None)]
+    drop = [s for s in srcs if s.mapid not in (main, None)]
+    errs = list(errs) + ['別のコンテンツ（mapid %s）の%sを外しました：%s' % (
+        '・'.join(str(m) for m in sorted({s.mapid for s in drop})), what,
+        '、'.join(os.path.basename(s.path) for s in drop))]
+    return keep, errs
+
+
 # ====================================================================== 既存のタイムライン
 
 def _file_base(tl: dict) -> dict:
@@ -730,11 +771,20 @@ def _file_base(tl: dict) -> dict:
     if isinstance(tl['entities'], list):
         tl['entities'] = {}
     tl['actions'] = {int(k): v for k, v in (tl.get('actions') or {}).items()} if isinstance(tl.get('actions'), dict) else {}
+    if isinstance(tl.get('buffs'), dict):          # デバフの名前（スレッド #12）
+        tl['buffs'] = {int(k): v for k, v in tl['buffs'].items()}
     for ph in tl['phases']:
         ph['events'] = ph.get('events') or []
         ph['syncs'] = ph.get('syncs') or []
         for ev in ph['events']:
             m = ev.get('match') or {}
+            if m.get('buff') is not None:        # デバフの分岐（スレッド #12）
+                b = m['buff']
+                ids = [int(x) for x in (b if isinstance(b, list) else [b])]
+                ev['_info'] = dict(kind='buff', sync_ok=False, sync_nth=None, all_actions=[], auto_sync=False, buffs=ids,
+                                   buff_names={i: (tl.get('buffs') or {}).get(i) for i in ids
+                            if _buff_name_ok(i, (tl.get('buffs') or {}).get(i))})
+                continue
             acts = _acts(m.get('action'))
             # 同期点にできるのは、アクションが 1 つで、タイムラインの中でその敵・アクションが 1 回だけのもの（nth を推し量らない）
             same = sum(1 for p in tl['phases'] for e in p.get('events') or []
@@ -759,23 +809,40 @@ def _file_base(tl: dict) -> dict:
     return tl
 
 
+def _trig_action_ids(tr) -> set:
+    """きっかけのアクション ID（cast_start・cast_end。any / all の中も。スレッド #11）"""
+    out = set()
+    if isinstance(tr, dict):
+        out.update(_acts(tr.get('action')))
+        for sub in tr.get('of') or []:
+            out |= _trig_action_ids(sub)
+    return out
+
+
 def _timeline_action_ids(tl: dict) -> set:
     ids = set()
     for ph in tl['phases']:
-        trig = ph.get('trigger') or {}
-        ids.update(_acts(trig.get('action')))
+        ids.update(_trig_action_ids(ph.get('trigger')))
         for ev in ph['events']:
             ids.update(_acts((ev.get('match') or {}).get('action')))
             ids.update((ev.get('_info') or {}).get('all_actions') or [])
         for sy in ph['syncs']:
-            ids.update(_acts((sy.get('on') or {}).get('action')))
+            ids.update(_trig_action_ids(sy.get('on')))
+        for c in ph.get('_trig_cands') or []:
+            ids.update(_trig_action_ids(c.get('on')))
     return ids
 
 
 # ====================================================================== 直しを当てる
 
+def _buff_name_ok(bid, name) -> bool:
+    """バフの名前として使えるか（空や ID の数字だけのものは名前ではない。スレッド #12）"""
+    n = str(name or '').strip()
+    return bool(n) and n != str(bid)
+
+
 def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind: str = 'replay',
-                author: str = '') -> dict:
+                author: str = '', buff_names: dict | None = None) -> dict:
     """base（_info 付き）に edits を当てて、書き出す形のタイムライン（dict）を返す"""
     tl = copy.deepcopy(base)
     meta = tl['meta']
@@ -800,11 +867,21 @@ def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind:
     for ph in tl['phases']:
         if (ph_ed.get(ph['id']) or {}).get('name'):
             ph['name'] = str(ph_ed[ph['id']]['name'])
+        # デバフの分岐の候補（1 種類か「なし」。スレッド #12）：画面でオンにした（off = false）ものだけ書く
+        cands = [copy.deepcopy(c) for c in ph.get('_buff_cands') or [] if (ev_ed.get(c['id']) or {}).get('off') is False]
+        if cands:
+            evs = list(ph['events'])
+            for c in cands:
+                i = len(evs)
+                while i > 0 and float(evs[i - 1]['t']) > float(c['t']):
+                    i -= 1
+                evs.insert(i, c)
+            ph['events'] = evs
         kept = []
         for ev in ph['events']:
             e = ev_ed.get(ev['id']) or {}
             m = ev.setdefault('match', {})
-            if e.get('off') or m.get('entity') in off_keys:
+            if e.get('off') or (m.get('entity') is not None and m.get('entity') in off_keys):
                 continue
             if 'name' in e and str(e['name']).strip():
                 ev['name'] = str(e['name']).strip()
@@ -813,8 +890,10 @@ def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind:
                     ev.pop('tolerance', None)
                 else:
                     ev['tolerance'] = _sec(e['tolerance'])
-            if e.get('action'):
+            if e.get('action') and m.get('buff') is None:
                 m['action'] = _actv(_acts(e['action']))
+            if e.get('buffs') and m.get('buff') is not None:     # デバフの分岐の組を画面で直した（スレッド #12）
+                m['buff'] = _actv(_acts(e['buffs']))
             kept.append(ev)
         ph['events'] = kept
         alive = {ev['id']: ev for ev in kept}
@@ -822,6 +901,14 @@ def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind:
         has = set()
         for sy in ph['syncs']:
             evid = sy.get('_event')
+            tid = sy.get('_trig')
+            if tid is not None:
+                # 新しい種類のきっかけの同期点（スレッド #11）：画面で外したら書かない
+                if sy_ed.get(tid) is False or trigger_entity_keys(sy.get('on')) & off_keys:
+                    continue
+                has.add(tid)
+                syncs.append(sy)
+                continue
             if evid is not None:
                 if evid not in alive or sy_ed.get(evid) is False:
                     continue
@@ -841,17 +928,21 @@ def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind:
                 if info.get('sync_nth') is not None:
                     on['nth'] = info['sync_nth']
                 syncs.append(dict(on=on, t=_sec(ev['t']), window=10.0, _event=ev['id'], _comment='画面で追加'))
+        for c in ph.get('_trig_cands') or []:
+            if sy_ed.get(c['id']) and c['id'] not in has and not (trigger_entity_keys(c['on']) & off_keys):
+                syncs.append(dict(on=copy.deepcopy(c['on']), t=_sec(c['t']), window=10.0, _trig=c['id'],
+                                  _comment='画面で追加（%s）' % c.get('text', '')))
         syncs.sort(key=lambda s: float(s.get('t', 0)))
         ph['syncs'] = syncs
 
     # 使っている敵だけ残す（本物の敵は残す）
     used = set()
     for ph in tl['phases']:
-        used.add((ph.get('trigger') or {}).get('entity'))
+        used |= trigger_entity_keys(ph.get('trigger'))
         for ev in ph['events']:
             used.add((ev.get('match') or {}).get('entity'))
         for sy in ph['syncs']:
-            used.add((sy.get('on') or {}).get('entity'))
+            used |= trigger_entity_keys(sy.get('on'))
     ents = {}
     for k, e in tl['entities'].items():
         if k in off_keys and k not in used:
@@ -867,11 +958,11 @@ def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind:
     # 技名（actions）：このタイムラインに出てくる ID だけ。画面の直し ＞ ファイルの actions ＞ 名前辞書・ログ
     ids = set()
     for ph in tl['phases']:
-        ids.update(_acts((ph.get('trigger') or {}).get('action')))
+        ids.update(_trig_action_ids(ph.get('trigger')))
         for ev in ph['events']:
             ids.update(_acts(ev['match'].get('action')))
         for sy in ph['syncs']:
-            ids.update(_acts((sy.get('on') or {}).get('action')))
+            ids.update(_trig_action_ids(sy.get('on')))
     acts = {}
     known = dict(action_names or {})
     known.update({int(k): v for k, v in (tl.get('actions') or {}).items()})
@@ -882,11 +973,30 @@ def apply_edits(base: dict, edits: dict, action_names: dict | None = None, kind:
             acts[a] = known[a]
     tl['actions'] = acts
 
+    # デバフの名前（buffs）：このタイムラインに出てくる ID だけ（スレッド #12）。画面の直し ＞ ファイル・解析の名前
+    bids = timeline_buff_ids(tl)
+    bknown = {int(k): v for k, v in (tl.get('buffs') or {}).items() if _buff_name_ok(k, v)}
+    for ph in tl['phases']:
+        for ev in ph['events']:
+            for k, v in ((ev.get('_info') or {}).get('buff_names') or {}).items():
+                if _buff_name_ok(k, v):
+                    bknown.setdefault(int(k), v)
+    for k, v in (buff_names or {}).items():        # 画面の名前（名前辞書を含む）
+        if _buff_name_ok(k, v):
+            bknown.setdefault(int(k), v)
+    for k, v in (edits.get('buffs') or {}).items():
+        bknown[int(k)] = (v or '').strip()
+    bmap = {b: bknown[b] for b in sorted(bids) if bknown.get(b)}
+    if bmap:
+        tl['buffs'] = bmap
+    else:
+        tl.pop('buffs', None)
+
     for ph in tl['phases']:
         for ev in ph['events']:
             ev.pop('_info', None)
-    # 書く順番：format・meta・actions・entities・phases（ほかのキーは後ろに）
-    order = ['format', 'meta', 'actions', 'entities', 'phases']
+    # 書く順番：format・meta・actions・buffs・entities・phases（ほかのキーは後ろに）
+    order = ['format', 'meta', 'actions', 'buffs', 'entities', 'phases']
     return {k: tl[k] for k in order if k in tl} | {k: v for k, v in tl.items() if k not in order}
 
 
@@ -897,6 +1007,8 @@ def verify_text(text: str, tl: dict) -> dict:
     except LuaTableError as e:
         return dict(ok=False, message='読み直せません（%s）' % e)
     want = strip_private(tl)
+    if isinstance(back, dict) and 'actions' not in back and not want.get('actions'):
+        want.pop('actions', None)      # 技名が 1 つも無いときは actions を書かない（スレッド #11 で見つけた：前は書き出せなかった）
     if not same_value(want, back):
         diff = [k for k in want if not same_value(want.get(k), back.get(k) if isinstance(back, dict) else None)]
         return dict(ok=False, message='読み直した表が違います（%s）' % ', '.join(map(str, diff)))

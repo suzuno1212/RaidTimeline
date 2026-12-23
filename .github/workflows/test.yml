@@ -25,3 +25,9 @@ jobs:
       - run: python -m pytest -q
       - name: addon simulation (route)
         run: python tools/addon_sim/run_route.py
+      - name: addon simulation (position)
+        run: python tools/addon_sim/run_pos.py
+      - name: addon simulation (triggers, any / all)
+        run: python tools/addon_sim/run_trig.py
+      - name: addon simulation (debuff branches)
+        run: python tools/addon_sim/run_buff.py

@@ -4,7 +4,7 @@
   変換ツールで作り直したタイムラインで既存のタイムラインを上書きするとき（または別名で書き出して置き換えるとき）、
   plans/<mapid>/*.lua のエントリが指すイベント（event = "p1_45341_1"）を、新しいタイムラインのイベントに付け替える。
 
-  対応付け（エントリごと。古いイベントは「元のタイムライン」から引く）
+  対応付け（エントリごと。古いイベントは「元のタイムライン」から引く。デバフの分岐（スレッド #12）は「自分」・デバフの組で比べる）
     same     同じ ID で、同じ敵（contentid）・同じ技                       → そのまま
     moved    ID は違うが、同じ敵・同じ技で
                (1) 同じフェーズの同じ何回目、(2) 同じフェーズで時刻がいちばん近い（MOVE_SEC 秒以内）、
@@ -64,6 +64,10 @@ def timeline_events(tl: dict) -> dict:
             cid = (ents.get(key) or {}).get('contentid') if isinstance(ents, dict) else None
             acts = _acts(m.get('action'))
             sig = (cid if cid is not None else key, acts)
+            if m.get('buff') is not None:
+                # デバフの分岐（スレッド #12）：「自分のデバフ」とデバフの組で比べる（組が少し違っても重なれば同じもの）
+                acts = _acts(m.get('buff'))
+                sig = ('self-buff', acts)
             kph[(pid, sig)] = kph.get((pid, sig), 0) + 1
             kall[sig] = kall.get(sig, 0) + 1
             out[ev.get('id')] = dict(id=ev.get('id'), phase=pid, cid=cid, key=key, acts=acts, sig=sig,

@@ -85,13 +85,43 @@ def merge_names(path: str, add: dict) -> dict:
 
 
 class NameBook:
-    """names フォルダの actions / npcs をまとめて引く"""
+    """
+    names フォルダの actions / npcs / buffs をまとめて引く。
+    game_dir（ゲームの …\\game）があれば、そのデータファイル（Action・BNpcName・Status のシート）の名前を
+    足りないところに足す（スレッド #12。names フォルダの名前が先。core/gamedata.py）
+    """
 
-    def __init__(self, names_dir: str | None):
+    def __init__(self, names_dir: str | None, game_dir: str | None = None, lang: str = 'ja'):
         self.dir = names_dir
         self.actions, self.bad_actions = read_names(os.path.join(names_dir, 'actions.lua')) if names_dir else ({}, [])
         self.npcs, self.bad_npcs = read_names(os.path.join(names_dir, 'npcs.lua')) if names_dir else ({}, [])
+        # バフ・デバフの名前（スレッド #12：デバフの分岐の表示）
+        self.buffs, _ = read_names(os.path.join(names_dir, 'buffs.lua')) if names_dir else ({}, [])
+        self.file_counts = dict(actions=len(self.actions), npcs=len(self.npcs), buffs=len(self.buffs))   # names フォルダの分
+        self.game = dict(dir=game_dir or '', ok=False, version='', actions=0, npcs=0, buffs=0, error='')
+        if game_dir:
+            self._add_game(game_dir, lang)
+
+    def _add_game(self, game_dir, lang):
+        from .gamedata import GameData
+        try:
+            g = GameData(game_dir)
+        except Exception as e:      # 読めない（ファイルが無い・形が違う）ときは使わない
+            self.game['error'] = '%s: %s' % (type(e).__name__, e)
+            return
+        errs = []
+        for k, sheet in (('actions', 'Action'), ('npcs', 'BNpcName'), ('buffs', 'Status')):
+            try:
+                d = g.names(sheet, lang)
+            except Exception as e:  # シートごと：読めないシートだけ使わない
+                errs.append('%s: %s' % (sheet, e))
+                continue
+            mine = getattr(self, k)
+            for i, n in d.items():
+                mine.setdefault(i, n)
+            self.game[k] = len(d)
+        self.game.update(ok=len(errs) < 3, version=g.version, error=' / '.join(errs))
 
     def summary(self) -> dict:
-        return dict(dir=self.dir or '', actions=len(self.actions), npcs=len(self.npcs),
-                    bad_actions=self.bad_actions, bad_npcs=self.bad_npcs)
+        return dict(dir=self.dir or '', actions=self.file_counts['actions'], npcs=self.file_counts['npcs'],
+                    bad_actions=self.bad_actions, bad_npcs=self.bad_npcs, game=dict(self.game))

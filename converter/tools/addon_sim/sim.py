@@ -85,10 +85,11 @@ class Sim:
         self.advance(self.now + 1000)
 
     def replay(self, path, shift=None, jitter=0.0, first_action_at=None, seed=1, start_gap_ms=5000, after_ms=4000, self_buff_cast=True, inject=None,
-               hostile_at=None, buff_at=None):
+               hostile_at=None, buff_at=None, map_effects=False):
         """hostile_at：その秒に自分の攻撃（first_hit の敵を対象。castingtargets に入る）
            buff_at  ：その秒に自分のバフ（自分が対象。敵対ではない）"""
-        """ログ CSV を再生する。shift = (秒, ずらす秒)：その秒以降の詠唱をずらす"""
+        """ログ CSV を再生する。shift = (秒, ずらす秒)：その秒以降の詠唱をずらす
+           map_effects：map_effect の行も Argus.registerOnMapEffect で流す（スレッド #11。既定は流さない：前からのシナリオのログを変えないため）"""
         rnd = random.Random(seed)
         rows = list(csv.DictReader(open(path, encoding='utf-8-sig')))
         t_min = min(float(r['t']) for r in rows)
@@ -139,6 +140,10 @@ class Sim:
                 F['SIM_Buff'](eid, bid, owner, num(r['v1']) or 0, k == 'buff_gain')
                 if self_buff_cast and k == 'buff_gain' and eid == ME and owner == ME and bid in BUFF_TO_ACTION:
                     F['SIM_Cast'](ME, BUFF_TO_ACTION[bid])
+            elif k == 'map_effect' and map_effects:
+                bc = (r.get('v2') or '').split('/')
+                if len(bc) == 2:
+                    self.g.SIM_MapEffect(num(r['v1'], int), num(bc[0], int), num(bc[1], int))
             elif k == 'combat_start':
                 self.g.Player.incombat = True
             elif k in ('wipe', 'clear'):

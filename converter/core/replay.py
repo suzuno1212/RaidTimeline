@@ -22,6 +22,19 @@ claude/ffxiv_replay.py（検証済み）を元に、次を追加・修正した�
   詠唱（32B）: +0 u16 アクションID, +4 u32 アクションID(同値), +8 f32 詠唱時間, +12 u32 対象
   状態（384B）: +4 現在HP, +8 最大HP
   単体効果（120B）: +8 u32 アクションID, +112 u32 対象ID
+  ── スレッド #11（きっかけの材料。0xd975a5 で、同じ戦闘の記録ログと突き合わせて確かめた）──
+  範囲の効果（ActionEffect8/16/24/32。632B/1208B/1784B/2360B）: 単体効果と同じ形の頭。+8 u32 アクションID（= +28 u16 アニメーション）。
+                               パケットの頭の ID が使った人。記録ログの cast_end（敵の技の発動）と 4165 件中 4165 件・±0.1 秒
+  マップエフェクト（16B）: +0 u32 ディレクター（0x8003xxxx）, +4 u16 状態1（b）, +6 u16 状態2（c）, +8 u8 番号（a）, +9〜 0。
+                               記録ログの map_effect と 449 件中 449 件・±0.12 秒
+  消滅（8B）: +0 u32 番号, +4 u32 消えたエンティティ ID。記録ログの disappear と ±0.2 秒
+  効果の結果（EffectResult・96B）: +8 u32 付いた人, +25 u8 件数, +28 から 16B ずつ（+2 u16 バフ ID, +8 f32 秒数, +12 u32 付けた人）
+  バフの一覧（384B＝状態パケット）: +20 から 12B ずつ 30 件（+0 u16 バフ ID, +4 f32 残り秒数, +8 u32 付けた人）。敵
+    （秒数はスレッド #12 で 0xdb2c07 の自分のデバフと記録ログの残り秒数を比べて確かめた）
+  プレイヤーのバフの一覧（744B）: +0 と +404 から 12B ずつ 30 件。自分（パケットの頭の ID ＝ InitZone の頭の ID）
+  ActorControl の区分 0x15: バフが消えた（param1 = バフ ID）
+  自分のバフ：記録ログの自分の buff_gain 2020 件中 2020 件（リプレイの方が約 0.1 秒早い・ほかに 96 件多い）。
+  敵のバフ（本物の敵・敵が付けたもの）：97 件中 89 件（ほかに 16 件多い）。記録ログより取りこぼし・重なりがある
 """
 from __future__ import annotations
 
@@ -50,7 +63,11 @@ SP_BASE, SP_NAME, SP_PARENT, SP_OWNER, SP_MAXHP, SP_CURHP = 64, 68, 76, 84, 92, 
 OPCODE_KINDS = ('init_zone', 'spawn', 'cast', 'status', 'effect1')
 # 無くても読めるもの（スレッド #9）。actor_control（ActorControl・24 B）：ターゲット可否（区分 0x36）を読む。
 #   決まらなければ、ターゲット可否が無いだけ（警告は出さない）
-OPTIONAL_KINDS = ('actor_control',)
+OPTIONAL_KINDS = ('actor_control', 'map_effect', 'despawn', 'effect8', 'effect16', 'effect24', 'effect32',
+                  'effect_result', 'status_player')
+# スレッド #11：きっかけの材料（無ければその種類のきっかけが無いだけ。警告は出さない）
+EFFECT_SIZES = {'effect8': 632, 'effect16': 1208, 'effect24': 1784, 'effect32': 2360}
+AC_LOSE_STATUS = 0x15     # ActorControl の区分：バフが消えた（param1 = バフ ID。記録ログの buff_lose と 1154 件中 1099 件）
 AC_TARGETABLE = 0x36      # ActorControl の区分：ターゲット可否（param1 = 1 で可・0 で不可。記録ログの targetable と 2 件のリプレイで照合）
 
 # 自動判定の結果を、ビルドごとに記録したもの（このスレッドで 29 リプレイから確認）。
@@ -58,7 +75,9 @@ AC_TARGETABLE = 0x36      # ActorControl の区分：ターゲット可否（par
 KNOWN_OPCODES = {
     0xd72b61: dict(init_zone=0x2cc, spawn=0x114, cast=0x301, status=0x2ce, effect1=0x0bd),
     0xd7ff4d: dict(init_zone=0x09c, spawn=0x17d, cast=0x07f, status=0x0d4, effect1=0x363, actor_control=0x229),
-    0xd975a5: dict(init_zone=0x0ab, spawn=0x176, cast=0x160, status=0x15d, effect1=0x190, actor_control=0x2df),
+    0xd975a5: dict(init_zone=0x0ab, spawn=0x176, cast=0x160, status=0x15d, effect1=0x190, actor_control=0x2df,
+                   map_effect=0x097, despawn=0x1ba, effect8=0x233, effect16=0x119, effect_result=0x293,
+                   status_player=0x320),
 }
 
 # 自動判定を「確か」とみなす最低件数
@@ -363,6 +382,62 @@ class Replay:
             ac.append((op, ok, ok / len(rows)))
         cands = [c for c in ac if c[1] >= 1]
         out['actor_control'] = max(cands, key=lambda c: c[1]) if cands else (None, 0, 0.0)
+
+        # ---- スレッド #11：きっかけの材料
+        # マップエフェクト：16B、+0 が 0x8003xxxx（ディレクター）、+9〜+15 が 0、状態1・状態2 が 0 でない
+        me = []
+        for (op, ln), rows in by.items():
+            if ln != 16:
+                continue
+            ok = 0
+            for (_, _, _, _, off) in rows:
+                dr, b, c = struct.unpack_from('<IHH', d, off)
+                if (dr >> 16) == 0x8003 and b and c and d[off + 9:off + 16] == bytes(7):
+                    ok += 1
+            me.append((op, ok, ok / len(rows)))
+        out['map_effect'] = best(me, 1)
+        # 消滅：8B、+4 が出現した敵、+0 が小さな番号
+        ds = []
+        for (op, ln), rows in by.items():
+            if ln != 8:
+                continue
+            ok = sum(1 for (_, _, _, _, off) in rows
+                     if struct.unpack_from('<I', d, off)[0] < 0x10000 and struct.unpack_from('<I', d, off + 4)[0] in maxhp)
+            ds.append((op, ok, ok / len(rows)))
+        out['despawn'] = best(ds)
+        # 範囲の効果：大きさが決まっている。+8 のアクション ID と +28 のアニメーションが同じものが多い
+        for k, size in EFFECT_SIZES.items():
+            ef = []
+            for (op, ln), rows in by.items():
+                if ln != size:
+                    continue
+                ok = sum(1 for (_, _, _, _, off) in rows
+                         if 0 < struct.unpack_from('<I', d, off + 8)[0] < 0x10000
+                         and struct.unpack_from('<I', d, off + 8)[0] == struct.unpack_from('<H', d, off + 28)[0])
+                ef.append((op, ok, ok / len(rows)))
+            out[k] = best(ef, 1)
+        # 効果の結果：96B、+8 が出現したエンティティかプレイヤー、+25 の件数が 1〜4、最初のバフ ID が 0 でない
+        er = []
+        for (op, ln), rows in by.items():
+            if ln != 96:
+                continue
+            ok = 0
+            for (_, _, _, _, off) in rows:
+                who = struct.unpack_from('<I', d, off + 8)[0]
+                n = d[off + 25]
+                if (who in maxhp or 0x10000000 <= who < ENEMY_ID_MIN) and 1 <= n <= 4 \
+                        and struct.unpack_from('<H', d, off + 30)[0]:
+                    ok += 1
+            er.append((op, ok, ok / len(rows)))
+        out['effect_result'] = best(er)
+        # プレイヤーのバフの一覧：744B、頭の ID がプレイヤー
+        sp = []
+        for (op, ln), rows in by.items():
+            if ln != 744:
+                continue
+            ok = sum(1 for (_, _, _, obj, _) in rows if 0x10000000 <= obj < ENEMY_ID_MIN)
+            sp.append((op, ok, ok / len(rows)))
+        out['status_player'] = best(sp)
         return out
 
     def _resolve_opcodes(self, override: dict, store: OpcodeStore | None) -> dict[str, OpcodeInfo]:
@@ -383,7 +458,8 @@ class Replay:
             op_d, n, ratio = det.get(k, (None, 0, 0.0))
             # actor_control：形が独特（ほかの opcode に 1 件も無い）なので 3 件で確か
             confident = op_d is not None and (n >= CONFIDENT_MIN or (k == 'init_zone' and n >= 1)
-                                              or (k == 'actor_control' and n >= 3))
+                                              or (k in ('actor_control', 'map_effect') and n >= 3)
+                                              or (k in EFFECT_SIZES and n >= 3 and ratio >= 0.8))
             fallback = stored.get(k, known.get(k))
             fsrc = 'store' if k in stored else 'known'
             if k in override and override[k] is not None:
@@ -621,6 +697,95 @@ class Replay:
             if cat == AC_TARGETABLE and p1 in (0, 1):
                 out.append((ms, obj, p1 == 1))
         return out
+
+    @property
+    def self_id(self) -> int | None:
+        """録画した人（自分）の ID：InitZone パケットの頭の ID（スレッド #11。マップエフェクト・消滅の頭の ID も同じ）"""
+        op = self.op.get('init_zone')
+        for (o, ln, ms, obj, off) in self.segs[:50]:
+            if o == op:
+                return obj
+        return None
+
+    def trigger_events(self) -> list:
+        """
+        きっかけの材料（スレッド #11。core/triggers.py。記録ログの trigger_events と同じ形）
+          cast_end        … 敵の技の発動（単体効果・範囲の効果）
+          map_effect      … マップエフェクト
+          entity_appear / entity_disappear … 本物の敵（攻撃を受けた敵）だけ。リプレイには、アドオン（EntityList）からは
+                            見えない敵の出現も入っているので、数え方がずれないように
+          buff_gain       … 自分と本物の敵。効果の結果・バフの一覧で「無かったバフが付いた」とき（ActorControl 0x15 で消える）
+        """
+        if getattr(self, '_trig', None) is not None:
+            return list(self._trig)
+        from .triggers import TrigEvent
+        d, ents, op = self.d, self.entities, self.op
+        me = self.self_id
+        real = {e.id for e in ents.values() if not e.is_pet and e.id >= ENEMY_ID_MIN and e.hits >= 10}
+        eff = {}
+        if op.get('effect1') is not None:
+            eff[op['effect1']] = 120
+        for k, size in EFFECT_SIZES.items():
+            if op.get(k) is not None:
+                eff[op[k]] = size
+        pres = collections.defaultdict(dict)
+        out = []
+
+        def gain(ms, holder, bid, src, dur=0.0):
+            if not bid or holder is None:
+                return
+            if not (0 <= dur < 100000):        # 読めない秒数（NaN など）
+                dur = 0.0
+            if bid not in pres[holder]:
+                if holder == me:
+                    out.append(TrigEvent(ms, 'buff_gain', ('self', bid), holder, 0, source_id=src, src='replay',
+                                         dur=round(dur, 1)))
+                elif holder in real:
+                    out.append(TrigEvent(ms, 'buff_gain', (ents[holder].contentid, bid), holder, ents[holder].contentid,
+                                         source_id=src, src='replay', dur=round(dur, 1)))
+            pres[holder][bid] = ms
+
+        for (o, ln, ms, obj, off) in self.segs:
+            if o in eff and ln == eff[o] and obj >= ENEMY_ID_MIN:
+                e = ents.get(obj)
+                if e is not None:
+                    out.append(TrigEvent(ms, 'cast_end', (e.contentid, struct.unpack_from('<I', d, off + 8)[0]),
+                                         obj, e.contentid, pet=e.is_pet, src='replay'))
+            elif o == op.get('map_effect') and ln == 16:
+                b, c = struct.unpack_from('<HH', d, off + 4)
+                out.append(TrigEvent(ms, 'map_effect', (d[off + 8], b, c), src='replay'))
+            elif o == op.get('despawn') and ln == 8:
+                gone = struct.unpack_from('<I', d, off + 4)[0]
+                if gone in real:
+                    out.append(TrigEvent(ms, 'entity_disappear', (ents[gone].contentid,), gone, ents[gone].contentid,
+                                         src='replay'))
+                pres.pop(gone, None)
+            elif o == op.get('effect_result') and ln == 96:
+                holder = struct.unpack_from('<I', d, off + 8)[0]
+                for k in range(min(d[off + 25], 4)):
+                    p = off + 28 + 16 * k
+                    gain(ms, holder, struct.unpack_from('<H', d, p + 2)[0], struct.unpack_from('<I', d, p + 12)[0],
+                         struct.unpack_from('<f', d, p + 8)[0])
+            elif o == op.get('actor_control') and ln == 24 and struct.unpack_from('<H', d, off)[0] == AC_LOSE_STATUS:
+                pres[obj].pop(struct.unpack_from('<I', d, off + 4)[0], None)
+            elif (o == op.get('status') and ln == 384 and obj >= ENEMY_ID_MIN) or \
+                    (o == op.get('status_player') and ln == 744 and obj == me):
+                bases = (20,) if ln == 384 else (0, 404)
+                now = {}
+                for base in bases:
+                    for k in range(30):
+                        p = off + base + 12 * k
+                        bid = struct.unpack_from('<H', d, p)[0]
+                        if bid:
+                            gain(ms, obj, bid, struct.unpack_from('<I', d, p + 8)[0], struct.unpack_from('<f', d, p + 4)[0])
+                            now[bid] = ms
+                pres[obj] = now
+        for e in ents.values():
+            if e.id in real:
+                out.append(TrigEvent(e.spawn_ms, 'entity_appear', (e.contentid,), e.id, e.contentid, src='replay'))
+        out.sort(key=lambda ev: ev.ms)
+        self._trig = out
+        return list(out)
 
     def hp_series(self, entity_id: int) -> list[tuple[int, int, int]]:
         """(ms, 現在HP, 最大HP) の列（約 1 秒ごと）"""

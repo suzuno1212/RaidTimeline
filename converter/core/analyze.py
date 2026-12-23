@@ -30,6 +30,9 @@ from dataclasses import dataclass, field, asdict
 from typing import Iterable
 
 from .replay import Replay, Entity, ENEMY_ID_MIN
+from .buffbranch import find_buff_branches
+from .triggers import (KINDS as TRIG_KINDS, find_candidates as find_trigger_candidates, split_times,
+                       TRIG_SPREAD, SYNC_AUTO_SPREAD)
 
 
 # ====================================================================== 設定
@@ -240,6 +243,8 @@ class Phase:
     starts: dict                    # pull label -> 戦闘開始からの ms（相対）
     durations: dict                 # pull label -> そのプルでのフェーズの長さ（秒）
     slots: list = field(default_factory=list)
+    trig_syncs: list = field(default_factory=list)   # 新しい種類のきっかけの同期点の候補（スレッド #11。dict の list）
+    buff_events: list = field(default_factory=list)  # デバフの分岐のイベント（スレッド #12。dict の list。_buff_events）
 
 
 @dataclass
@@ -265,6 +270,7 @@ class Analysis:
     warnings: list
     options: AnalyzeOptions
     encounters: list = field(default_factory=list)
+    trigger_candidates: list = field(default_factory=list)   # core/triggers.TrigCandidate（スレッド #11）
 
     # ---- 便利関数（テスト・UI 用）
     def all_slots(self) -> list[Slot]:
@@ -397,11 +403,25 @@ def analyze(replays: list[Replay], options: AnalyzeOptions | None = None) -> Ana
     for k in kinds:
         k.key = key_of_cid.get(k.contentid, k.key)
 
+    # ---------------------------------------------------------------- 新しい種類のきっかけ（スレッド #11。core/triggers.py）
+    def key_of(cid):
+        """contentid → entities のキー。無ければ npc<contentid> を足す（きっかけだけに使う敵。使わなければ書き出さない）"""
+        k = key_of_cid.get(cid)
+        if k is None:
+            k = 'npc%d' % cid
+            if k not in entities:
+                entities[k] = dict(contentid=cid, name='敵 %d' % cid, bases=[], max_hp=0, real=False, trig=True)
+        return k
+    cast_keys = {(e.contentid, c.action) for lst in casts_by_pull.values() for c, e in lst}
+    trig_cands = find_trigger_candidates(replays, pulls, key_of, dict(cast_keys=cast_keys, enemy_cids={k.contentid for k in kinds if k.real or k.casts}),
+                                         _source_names(replays),
+                                         opt.reach_margin)
+
     # ---------------------------------------------------------------- フェーズ
     cands = _phase_candidates(replays, pulls, casts_by_pull, kinds, kind_by_src, opt)
     cands += _targetable_candidates(replays, pulls, kinds, key_of_cid, opt)
     if opt.phase_splits is not None:
-        phases = _user_phases(replays, pulls, casts_by_pull, key_of_cid, opt, warnings)
+        phases = _user_phases(replays, pulls, casts_by_pull, key_of_cid, opt, warnings, key_of)
     else:
         phases = _split_phases(pulls, cands, casts_by_pull, opt, warnings)
 
@@ -415,6 +435,11 @@ def analyze(replays: list[Replay], options: AnalyzeOptions | None = None) -> Ana
         _classify(ph, pulls, opt)
         _name_events(ph)
         _sync_candidates(ph, pulls, casts_by_pull, opt)
+        _trigger_syncs(ph, phases, pulls, trig_cands, opt)
+
+    # ---------------------------------------------------------------- デバフの分岐（スレッド #12。core/buffbranch.py）
+    branches = find_buff_branches(replays, pulls, {k.contentid for k in kinds if k.real or k.casts}, opt.reach_margin)
+    _buff_events(phases, pulls, branches, _source_names(replays).get('buffs', {}), warnings)
 
     return Analysis(
         replays=[r.summary() for r in replays],
@@ -423,7 +448,7 @@ def analyze(replays: list[Replay], options: AnalyzeOptions | None = None) -> Ana
         builds=sorted({r.build_hex for r in replays}),
         pulls=pulls, kinds=kinds, entities=entities,
         phase_candidates=cands, phases=phases, warnings=warnings, options=opt,
-        encounters=encounters,
+        encounters=encounters, trigger_candidates=trig_cands,
     )
 
 
@@ -737,112 +762,19 @@ def _targetable_candidates(replays, pulls, kinds, key_of_cid, opt) -> list[Phase
     return sorted(groups.values(), key=lambda g: g.median)
 
 
-def _user_phases(replays, pulls, casts_by_pull, key_of_cid, opt, warnings) -> list[Phase]:
+def _user_phases(replays, pulls, casts_by_pull, key_of_cid, opt, warnings, key_of=None) -> list[Phase]:
     """手で決めた区切り（opt.phase_splits）でフェーズを作る。時刻の順に p2, p3 …"""
     found = []
     for sp in opt.phase_splits or []:
-        typ = sp.get('type')
-        cid = int(sp.get('contentid') or 0)
-        at_ms = float(sp.get('at') or 0) * 1000
-        lo = max(0.0, at_ms - opt.split_before * 1000)
-        hi = at_ms + opt.split_after * 1000
-        key = sp.get('entity') or key_of_cid.get(cid, 'npc%d' % cid)
-        times = {}
-        if typ == 'cast_start':
-            acts = sp.get('action')
-            acts = set(acts if isinstance(acts, (list, tuple)) else [acts])
-            acts = {int(a) for a in acts}
-            # anywhere（スレッド #9）：秒数に関係なく、その詠唱が来たところ（nth 回目。省略は 1 回目）で区切る。
-            #   覚醒編 4 層の車型／人型のように、同じブロックがプルによって⑥にも⑬にも来る戦闘用
-            anywhere = bool(sp.get('anywhere'))
-            want = int(sp.get('nth') or 1)
-            for pr in pulls:
-                k = 0
-                for c, e in casts_by_pull[pr.label]:
-                    rel = c.ms - pr.t0_ms
-                    if e.contentid != cid or c.action not in acts:
-                        continue
-                    if anywhere:
-                        if rel < 0 or c.ms > pr.end_ms:
-                            continue
-                        k += 1
-                        if k == want:
-                            times[pr.label] = rel
-                            break
-                    elif lo <= rel <= hi:
-                        times[pr.label] = rel
-                        break
-            cand = PhaseCandidate('user', cid, 0, key, sorted(acts), {}, dict(times))
-            trig = {'type': 'cast_start', 'entity': key,
-                    'action': cand.actions[0] if len(cand.actions) == 1 else list(cand.actions)}
-            if times:
-                nth = _trigger_nth(cand, pulls, casts_by_pull)
-                if nth is False:
-                    warnings.append('きっかけ %s は戦闘中に何度も出るのに、何回目かがプルによって違います'
-                                    % '/'.join(map(str, cand.actions)))
-                elif nth is not None:
-                    trig['nth'] = nth
-        elif typ == 'hp_below':
-            # HP で区切る（スレッド #9）：その種類の敵のどれかの HP% が percent 以下になった最初の時刻。
-            #   秒数の範囲では探さない（HP で移るフェーズは、火力で時刻が変わるので）
-            try:
-                pct = float(sp.get('percent'))
-            except (TypeError, ValueError):
-                warnings.append('HP の区切りの %% が数ではありません（%s）' % sp.get('percent'))
-                continue
-            for pr in pulls:
-                r = replays[pr.replay]
-                best = None
-                for e in r.entities.values():
-                    if e.contentid != cid:
-                        continue
-                    for ms, cur, mx in r.hp_series(e.id):
-                        if not (pr.start_ms <= ms <= pr.end_ms) or ms < pr.t0_ms or not mx:
-                            continue
-                        if cur * 100.0 / mx <= pct:
-                            if best is None or ms < best:
-                                best = ms
-                            break
-                if best is not None:
-                    times[pr.label] = best - pr.t0_ms
-            trig = {'type': 'hp_below', 'entity': key, 'percent': pct}
-        elif typ == 'targetable':
-            state = bool(sp.get('state', False))
-            anywhere = bool(sp.get('anywhere'))      # 秒数に関係なく nth 回目（スレッド #9。雑魚フェーズの長さは火力で変わる）
-            want = int(sp.get('nth') or 1)
-            # nth（スレッド #9）：戦闘開始から、その種類の敵が同じ向き（state）に変わった何回目か（アドオンも同じに数える）。
-            #   ターゲット可に戻る（state = true）のは何度もあり得るので、プルの中で 2 回以上あれば nth を付ける
-            nths, again = set(), False
-            for pr in pulls:
-                r = replays[pr.replay]
-                fn = getattr(r, 'targetable_events', None)
-                k = 0
-                for ms, eid, st in (fn() if fn else []):
-                    e = r.entities.get(eid)
-                    rel = ms - pr.t0_ms
-                    if e is None or e.contentid != cid or st != state or rel < 0 or ms > pr.end_ms:
-                        continue
-                    k += 1
-                    hit = (k == want) if anywhere else (lo <= rel <= hi)
-                    if pr.label not in times and hit:
-                        times[pr.label] = rel
-                        nths.add(k)
-                    elif pr.label in times:
-                        again = True
-                if pr.label in times and k > 1:
-                    again = True
-            trig = {'type': 'targetable', 'entity': key, 'state': state}
-            if again and len(nths) == 1:
-                trig['nth'] = nths.pop()
-            elif again and len(nths) > 1:
-                warnings.append('きっかけ（%s がターゲット%s）は何度も出るのに、何回目かがプルによって違います'
-                                % (key, '可' if state else '不可'))
-        else:
-            warnings.append('フェーズの区切りの種類 %s は使えません' % typ)
+        res = _eval_split(sp, replays, pulls, casts_by_pull, key_of_cid, opt, warnings, key_of)
+        if res is None:
             continue
+        times, trig = res
+        typ = sp.get('type')
+        at_ms = float(sp.get('at') or 0) * 1000
         if not times:
             warnings.append('フェーズの区切り（%s %s %.1f 秒ごろ）が、どのプルにもありません'
-                            % (typ, key, at_ms / 1000))
+                            % (typ, _split_who(sp, trig), at_ms / 1000))
             continue
         missing = [p.label for p in pulls if p.label not in times]
         if missing:
@@ -853,7 +785,7 @@ def _user_phases(replays, pulls, casts_by_pull, key_of_cid, opt, warnings) -> li
             else:
                 why = 'そこまで届かなかったプル。別の流れのプルなら「どこで来ても」にしてください'
             warnings.append('フェーズの区切り（%s %s）は %s には来ていません（%s）'
-                            % (typ, key, '/'.join(missing), why))
+                            % (typ, _split_who(sp, trig), '/'.join(missing), why))
         found.append((statistics.median(times.values()), trig, times, sp))
     found.sort(key=lambda x: x[0])
     phases = [Phase('p1', 'フェーズ1', {'type': 'combat_start'}, {p.label: 0 for p in pulls}, {})]
@@ -862,6 +794,159 @@ def _user_phases(replays, pulls, casts_by_pull, key_of_cid, opt, warnings) -> li
         phases.append(Phase(pid, sp.get('name') or 'フェーズ%d' % (i + 2), trig, dict(times), {}))
     _phase_durations(pulls, phases)
     return phases
+
+
+def _split_who(sp, trig):
+    if trig.get('entity'):
+        return trig['entity']
+    if sp.get('type') in ('any', 'all'):
+        return '/'.join(t.get('type', '?') for t in trig.get('of', []))
+    return ' '.join('%s=%s' % (k, v) for k, v in trig.items() if k not in ('type', 'nth'))
+
+
+def _eval_split(sp, replays, pulls, casts_by_pull, key_of_cid, opt, warnings, key_of=None, sub=False):
+    """
+    区切り 1 つ：(各プルで入る時刻 {ラベル: 戦闘開始からの ms}, タイムラインに書くきっかけ) か None（使えない）。
+    any / all（スレッド #11）：of の区切りのどれか（一番早いもの）／全部（一番遅いもの。within 秒以内にそろったときだけ）
+    """
+    typ = sp.get('type')
+    cid = int(sp.get('contentid') or 0)
+    at_ms = float(sp.get('at') or 0) * 1000
+    lo = max(0.0, at_ms - opt.split_before * 1000)
+    hi = at_ms + opt.split_after * 1000
+    key = sp.get('entity') or key_of_cid.get(cid, 'npc%d' % cid)
+    times = {}
+    if typ == 'cast_start':
+        acts = sp.get('action')
+        acts = set(acts if isinstance(acts, (list, tuple)) else [acts])
+        acts = {int(a) for a in acts}
+        # anywhere（スレッド #9）：秒数に関係なく、その詠唱が来たところ（nth 回目。省略は 1 回目）で区切る。
+        #   覚醒編 4 層の車型／人型のように、同じブロックがプルによって⑥にも⑬にも来る戦闘用
+        anywhere = bool(sp.get('anywhere'))
+        want = int(sp.get('nth') or 1)
+        for pr in pulls:
+            k = 0
+            for c, e in casts_by_pull[pr.label]:
+                rel = c.ms - pr.t0_ms
+                if e.contentid != cid or c.action not in acts:
+                    continue
+                if anywhere:
+                    if rel < 0 or c.ms > pr.end_ms:
+                        continue
+                    k += 1
+                    if k == want:
+                        times[pr.label] = rel
+                        break
+                elif lo <= rel <= hi:
+                    times[pr.label] = rel
+                    break
+        cand = PhaseCandidate('user', cid, 0, key, sorted(acts), {}, dict(times))
+        trig = {'type': 'cast_start', 'entity': key,
+                'action': cand.actions[0] if len(cand.actions) == 1 else list(cand.actions)}
+        if times:
+            nth = _trigger_nth(cand, pulls, casts_by_pull)
+            if nth is False:
+                warnings.append('きっかけ %s は戦闘中に何度も出るのに、何回目かがプルによって違います'
+                                % '/'.join(map(str, cand.actions)))
+            elif nth is not None:
+                trig['nth'] = nth
+        return times, trig
+    if typ == 'hp_below':
+        # HP で区切る（スレッド #9）：その種類の敵のどれかの HP% が percent 以下になった最初の時刻。
+        #   秒数の範囲では探さない（HP で移るフェーズは、火力で時刻が変わるので）
+        try:
+            pct = float(sp.get('percent'))
+        except (TypeError, ValueError):
+            warnings.append('HP の区切りの %% が数ではありません（%s）' % sp.get('percent'))
+            return None
+        for pr in pulls:
+            r = replays[pr.replay]
+            best = None
+            for e in r.entities.values():
+                if e.contentid != cid:
+                    continue
+                for ms, cur, mx in r.hp_series(e.id):
+                    if not (pr.start_ms <= ms <= pr.end_ms) or ms < pr.t0_ms or not mx:
+                        continue
+                    if cur * 100.0 / mx <= pct:
+                        if best is None or ms < best:
+                            best = ms
+                        break
+            if best is not None:
+                times[pr.label] = best - pr.t0_ms
+        return times, {'type': 'hp_below', 'entity': key, 'percent': pct}
+    if typ == 'targetable':
+        state = bool(sp.get('state', False))
+        anywhere = bool(sp.get('anywhere'))      # 秒数に関係なく nth 回目（スレッド #9。雑魚フェーズの長さは火力で変わる）
+        want = int(sp.get('nth') or 1)
+        # nth（スレッド #9）：戦闘開始から、その種類の敵が同じ向き（state）に変わった何回目か（アドオンも同じに数える）。
+        #   ターゲット可に戻る（state = true）のは何度もあり得るので、プルの中で 2 回以上あれば nth を付ける
+        nths, again = set(), False
+        for pr in pulls:
+            r = replays[pr.replay]
+            fn = getattr(r, 'targetable_events', None)
+            k = 0
+            for ms, eid, st in (fn() if fn else []):
+                e = r.entities.get(eid)
+                rel = ms - pr.t0_ms
+                if e is None or e.contentid != cid or st != state or rel < 0 or ms > pr.end_ms:
+                    continue
+                k += 1
+                hit = (k == want) if anywhere else (lo <= rel <= hi)
+                if pr.label not in times and hit:
+                    times[pr.label] = rel
+                    nths.add(k)
+                elif pr.label in times:
+                    again = True
+            if pr.label in times and k > 1:
+                again = True
+        trig = {'type': 'targetable', 'entity': key, 'state': state}
+        if again and len(nths) == 1:
+            trig['nth'] = nths.pop()
+        elif again and len(nths) > 1:
+            warnings.append('きっかけ（%s がターゲット%s）は何度も出るのに、何回目かがプルによって違います'
+                            % (key, '可' if state else '不可'))
+        return times, trig
+    if typ in TRIG_KINDS:
+        # 新しい種類（スレッド #11）：cast_end・buff_gain・map_effect・entity_appear・entity_disappear。
+        #   sp = {type, key: [...], nth（無ければ at の近くの最初のもの）, at}
+        from .triggers import spec_key
+        k = spec_key(sp)
+        if k is None or key_of is None:
+            warnings.append('フェーズの区切り（%s）の書き方が分かりません' % typ)
+            return None
+        want = sp.get('nth')
+        times, nth, w = split_times(replays, pulls, typ, k, int(want) if want else None,
+                                    None if want else at_ms, opt.split_before * 1000, opt.split_after * 1000)
+        warnings.extend(w)
+        trig = TRIG_KINDS[typ].trigger(k, key_of)
+        if nth is not None:
+            trig['nth'] = nth
+        return times, trig
+    if typ in ('any', 'all') and not sub:
+        subs = []
+        for x in sp.get('of') or []:
+            r = _eval_split(x, replays, pulls, casts_by_pull, key_of_cid, opt, warnings, key_of, sub=True)
+            if r is not None:
+                subs.append(r)
+        if len(subs) < 2:
+            warnings.append('「%s」の区切りには、使えるきっかけが 2 つ以上要ります' % typ)
+            return None
+        trig = {'type': typ, 'of': [t for _, t in subs]}
+        within = sp.get('within')
+        if typ == 'all' and within not in (None, ''):
+            trig['within'] = float(within)
+        for pr in pulls:
+            got = [ts[pr.label] for ts, _ in subs if pr.label in ts]
+            if typ == 'any' and got:
+                times[pr.label] = min(got)
+            elif typ == 'all' and len(got) == len(subs):
+                if 'within' in trig and (max(got) - min(got)) > trig['within'] * 1000:
+                    continue
+                times[pr.label] = max(got)
+        return times, trig
+    warnings.append('フェーズの区切りの種類 %s は使えません' % typ)
+    return None
 
 
 def _trigger_nth(c: PhaseCandidate, pulls, casts_by_pull):
@@ -893,6 +978,107 @@ def _phase_of(phases_sorted, rel_ms):
         if st <= rel_ms:
             cur = pid
     return cur
+
+
+def _source_names(replays) -> dict:
+    """材料が持つ名前（記録ログの name 列）。きっかけの候補の文に使う"""
+    out = dict(npcs={}, actions={}, buffs={})
+    for r in replays:
+        for k, attr in (('npcs', 'npc_names'), ('actions', 'action_names'), ('buffs', 'buff_names')):
+            for i, n in (getattr(r, attr, None) or {}).items():
+                out[k].setdefault(i, n)
+    return out
+
+
+def _trigger_syncs(ph: Phase, phases, pulls, trig_cands, opt):
+    """
+    新しい種類のきっかけを、このフェーズの同期点の候補にする（スレッド #11）。
+      どのプルでもこのフェーズの中に来て、フェーズ開始からの秒数のばらつきが TRIG_SPREAD 以内のもの。
+      自動で選ぶのは、詠唱の同期点が max_sync_gap 秒より空くところだけ（ばらつき SYNC_AUTO_SPREAD 以内・自分のデバフは選ばない）
+    ph.trig_syncs = [{id, on, t, spread, text, caution, type, auto}]
+    """
+    out = []
+    starts_of = {pr.label: sorted((p.starts[pr.label], p.id) for p in phases if pr.label in p.starts) for pr in pulls}
+    for c in trig_cands:
+        if ph.trigger == c.trigger:
+            continue
+        ts, ok = {}, True
+        for lbl, rel in c.ms.items():
+            if _phase_of(starts_of[lbl], rel) != ph.id:
+                ok = False
+                break
+            ts[lbl] = (rel - ph.starts[lbl]) / 1000
+        if not ok or not ts:
+            continue
+        t = statistics.median(ts.values())
+        if t < 1.0:
+            continue
+        reached = [lbl for lbl, d in ph.durations.items() if d >= t + opt.reach_margin]
+        if any(lbl not in ts for lbl in reached):
+            continue
+        spread = max(ts.values()) - min(ts.values())
+        if spread > TRIG_SPREAD:
+            continue
+        out.append(dict(id=c.id, on=dict(c.trigger), t=round(t, 1), spread=round(spread, 2), text=c.text,
+                        caution=c.caution, type=c.type, auto=False))
+    out.sort(key=lambda x: x['t'])
+    # 自動：詠唱の同期点（と 0 秒・フェーズの終わり）の間が max_sync_gap より空くところに、間隔で置く
+    if out:
+        cast_ts = sorted({0.0} | {s.t for s in ph.slots if s.sync})
+        end = statistics.median(ph.durations.values()) if ph.durations else cast_ts[-1]
+        bounds = cast_ts + [max(end, cast_ts[-1])]
+        for lo, hi in zip(bounds, bounds[1:]):
+            if hi - lo <= opt.max_sync_gap:
+                continue
+            pool = [x for x in out if lo + 0.05 < x['t'] < hi - 0.05 and x['spread'] <= SYNC_AUTO_SPREAD
+                    and not x['caution']]
+            cur = lo
+            while True:
+                later = [x for x in pool if x['t'] > cur + 0.05]
+                if not later or hi - cur <= opt.max_sync_gap:
+                    break
+                within = [x for x in later if x['t'] <= cur + opt.max_sync_gap]
+                pick = within[-1] if within else later[0]
+                pick['auto'] = True
+                cur = pick['t']
+    ph.trig_syncs = out
+
+
+def _buff_events(phases, pulls, branches, buff_names, warnings):
+    """
+    デバフの分岐を、付いた時刻のフェーズのイベントにする（スレッド #12）。どのプルでも同じフェーズに入っていること。
+    ph.buff_events = [{id, name, t, cast, buffs, tolerance, auto, spread, seen, reached, by_pull, none, comment}]
+    """
+    starts_of = {pr.label: sorted((p.starts[pr.label], p.id) for p in phases if pr.label in p.starts) for pr in pulls}
+    by_id = {ph.id: ph for ph in phases}
+    count = {}
+    for br in branches:
+        pids = {_phase_of(starts_of[lbl], rel) for lbl, rel in br.ms.items()}
+        if len(pids) != 1 or None in pids:
+            continue
+        ph = by_id[pids.pop()]
+        ts = {lbl: (rel - ph.starts[lbl]) / 1000 for lbl, rel in br.ms.items()}
+        t = round(statistics.median(ts.values()), 1)
+        none = [lbl for lbl in br.none if lbl in ph.starts]
+        key = (ph.id, tuple(br.ids))
+        n = count[key] = count.get(key, 0) + 1
+        ids = '/'.join(str(b) for b in br.ids)
+        def nm(b):
+            return buff_names.get(b) or str(b)
+        by_pull = {lbl: (dict(t=round(ts[lbl], 1), actions=[br.have[lbl][1]]) if lbl in br.have else None)
+                   for lbl in [p.label for p in pulls] if lbl in br.have or lbl in none}
+        pick = ' / '.join('%s=%s' % (lbl, br.have[lbl][1] if lbl in br.have else 'なし') for lbl in by_pull)
+        comment = '自分のデバフ %d/%d ばらつき %.1f 分岐: %s' % (len(br.have), len(br.have) + len(none), br.spread, pick)
+        if not br.auto:
+            comment += '（1 種類か「なし」：失敗で付くデバフのこともあります）'
+        ph.buff_events.append(dict(
+            id='%s_buff%s_%d' % (ph.id, 'or'.join(str(b) for b in br.ids), n),
+            name='buff %s #%d' % (ids, n), t=t, cast=br.dur, buffs=list(br.ids), tolerance=br.tolerance,
+            auto=br.auto, spread=br.spread, seen=len(br.have), reached=len(br.have) + len(none),
+            by_pull=by_pull, none=none, comment=comment,
+            names={b: buff_names[b] for b in br.ids if buff_names.get(b)}))     # 名前の分からないものは書かない
+    for ph in phases:
+        ph.buff_events.sort(key=lambda x: x['t'])
 
 
 # ====================================================================== 枠

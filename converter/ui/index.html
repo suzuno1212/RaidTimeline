@@ -69,6 +69,12 @@
           <div id="phaseBody"></div>
         </div>
       </div>
+      <div class="card bg-base-100 shadow-sm" id="trigCard">
+        <div class="card-body p-4 gap-2">
+          <h2 class="card-title text-base">ほかのきっかけ</h2>
+          <div id="trigBody"></div>
+        </div>
+      </div>
       <div class="card bg-base-100 shadow-sm">
         <div class="card-body p-4 gap-3">
           <h2 class="card-title text-base">書き出し</h2>
@@ -184,6 +190,10 @@
       <label class="block mb-3">
         <span class="text-xs opacity-70">リプレイのフォルダ（最初に開く場所）</span>
         <input id="sReplay" class="input input-sm w-full mono text-xs">
+      </label>
+      <label class="block mb-3">
+        <span class="text-xs opacity-70">ゲームのフォルダ（…\game。技・敵・バフの名前をゲームのデータから読む。空なら探す・「-」なら使わない）</span>
+        <input id="sGame" class="input input-sm w-full mono text-xs">
       </label>
       <label class="block mb-3">
         <span class="text-xs opacity-70">作成者（新しく作るタイムラインの meta.author）</span>

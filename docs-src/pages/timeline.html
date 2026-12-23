@@ -28,6 +28,9 @@
         [40001] = "全体攻撃",
         [40002] = "技A", [40003] = "技B",
     },
+    buffs = {                        -- デバフの名前（表示だけに使う。照合は ID）
+        [50001] = "印A", [50002] = "印B",
+    },
     entities = {                     -- 敵の登録
         boss = { name = "サンプルボス", contentid = 9001 },
     },
@@ -42,6 +45,9 @@
                 -- A か B のどちらかが来る（分岐・ランダム）
                 { id = "p1_ab", name = "技A / 技B", t = 25.0, cast = 6.0,
                   match = { entity = "boss", action = { 40002, 40003 } } },
+                -- 自分にデバフ A か B が付く（付かないこともある）。cast = デバフの秒数（切れる時が「着弾」）
+                { id = "p1_mark", name = "印", t = 40.0, cast = 8.0,
+                  match = { buff = { 50001, 50002 }, on = "self" }, tolerance = 2.0 },
             },
             syncs = {
                 { on = { type = "cast_start", entity = "boss", action = 40001, nth = 1 }, t = 10.0, window = 10.0 },
@@ -57,8 +63,21 @@
   <tr><td><code>cast_start</code></td><td><code>entity</code>・<code>action</code>・<code>nth</code></td><td>その敵がその技の詠唱を始めた（<code>nth</code>：戦闘開始から何回目か）</td></tr>
   <tr><td><code>hp_below</code></td><td><code>entity</code>・<code>percent</code></td><td>HP が〇% 以下になった</td></tr>
   <tr><td><code>targetable</code></td><td><code>entity</code>・<code>state</code>・<code>nth</code></td><td>ターゲットできる（<code>true</code>）/ できなくなった（<code>false</code>）</td></tr>
+  <tr><td><code>cast_end</code> ※</td><td><code>entity</code>・<code>action</code>・<code>nth</code></td><td>その敵がその技を使った（詠唱の無い技も）</td></tr>
+  <tr><td><code>buff_gain</code> ※</td><td><code>buff</code>・<code>on</code>・<code>nth</code></td><td>バフ・デバフが付いた。<code>on</code>：<code>"self"</code>（自分。既定）・<code>"party"</code>・敵のキー・ポジション（<code>"MT"</code>〜<code>"D4"</code>）</td></tr>
+  <tr><td><code>map_effect</code> ※</td><td><code>a</code>・<code>b</code>・<code>c</code>・<code>nth</code></td><td>マップエフェクト（番号 <code>a</code>、状態 <code>b</code>・<code>c</code>。<code>b</code>・<code>c</code> は省略すると何でも）</td></tr>
+  <tr><td><code>entity_appear</code>・<code>entity_disappear</code> ※</td><td><code>entity</code>・<code>nth</code></td><td>その敵が出た・消えた</td></tr>
+  <tr><td><code>any</code> ※</td><td><code>of = { きっかけ, ... }</code></td><td>どれか 1 つが来たら</td></tr>
+  <tr><td><code>all</code> ※</td><td><code>of = { きっかけ, ... }</code>・<code>within</code></td><td>全部がそろったら（<code>within</code> 秒の中で。省略すると何秒でも）</td></tr>
 </table>
+<p>※ 試験的（実際のコンテンツではまだ試していません）。<code>nth</code> は戦闘開始から条件に合った何回目か（戦闘の前から付いているバフ・いる敵は数えません）。変換ツールの「ほかのきっかけ」で候補から作れます。</p>
+<p>同期点（<code>syncs</code> の <code>on</code>）にも、<code>combat_start</code>・<code>hp_below</code> 以外は全部使えます（<code>any</code>・<code>all</code> の中に <code>hp_below</code> があるものは使えません）。</p>
 <p>イベントの項目は <code>id</code>（プランから指す。全体で重ならない）・<code>name</code>・<code>t</code>・<code>cast</code>・<code>match</code>・<code>tolerance</code>（照合を受け付ける時刻のずれ。既定 5 秒）です。</p>
+<h3>デバフの分岐（match.buff）※</h3>
+<p><code>match = { buff = { A, B, ... }, on = "self" }</code> のイベントは、予定の時刻 ± <code>tolerance</code> の中で<b>自分に</b>付いたデバフで照合します（<code>on</code> は今は <code>"self"</code> だけ）。
+付いた時が「詠唱開始」、付いた時 ＋ デバフの残り秒数が「着弾」（切れる時）です。<code>cast</code> には予定の秒数を書きます。
+予定 ＋ <code>tolerance</code> を過ぎてもどれも付かなければ「なし」になります。「なし」は決まるまで待つので、<code>tolerance</code> は短め（1.5〜2 秒）がおすすめです。
+変換ツールが記録ログ・リプレイから自動で見つけて書きます。</p>
 
 <h2 id="plan">プランの書き方</h2>
 <p>ふつうは <a href="addon.html#plan">プラン編集</a> の画面で作れば十分です。手で書くときはこの形です。</p>
@@ -75,6 +94,14 @@
             id = "ab_snd", event = "p1_ab", ref = "start", offset = 0.0,
             onAction = 40002, sound = "left.wav",
         },
+        {   -- 自分に印 A が付いたら、切れる 2 秒前に防御スキル B
+            id = "mark_a", event = "p1_mark", ref = "hit", offset = -2.0,
+            action = { id = 1002, type = 1 }, target = { type = "self" }, onBuff = 50001,
+        },
+        {   -- どちらも付かなかったら（"none"）、印の時刻の 1 秒後に音
+            id = "mark_none", event = "p1_mark", ref = "start", offset = 1.0,
+            onBuff = "none", sound = "none.wav",
+        },
     },
 }</code></pre>
 <table>
@@ -84,9 +111,10 @@
   <tr><td><code>offset</code></td><td><code>0</code></td><td>基準からの秒数（マイナスで前）</td></tr>
   <tr><td><code>window</code></td><td><code>3.0</code></td><td>リキャスト中なら、この秒数のあいだ使えるようになるのを待つ</td></tr>
   <tr><td><code>action</code></td><td></td><td><code>{ id = アクション ID, type = 1 }</code></td></tr>
-  <tr><td><code>target</code></td><td><code>self</code></td><td><code>self</code>（自分）・<code>target</code>（今のターゲット）・<code>entity</code>（<code>key</code> にタイムラインの敵のキー）</td></tr>
+  <tr><td><code>target</code></td><td><code>self</code></td><td><code>self</code>（自分）・<code>target</code>（今のターゲット）・<code>entity</code>（<code>key</code> にタイムラインの敵のキー）・<code>position</code>（<code>pos</code> に <code>"MT"</code>〜<code>"D4"</code>。ポジションの画面で割り当てた味方）</td></tr>
   <tr><td><code>satisfiedBy</code></td><td></td><td><code>{ buffs = { 効果 ID } }</code>：その効果がもう出ていれば使わない</td></tr>
   <tr><td><code>onAction</code></td><td></td><td>分岐のイベントで、来た技がこれ（数か配列）のときだけ</td></tr>
+  <tr><td><code>onBuff</code> ※</td><td></td><td>デバフの分岐のイベントで、自分に付いたデバフがこれ（数か配列）のときだけ。<code>"none"</code> はどれも付かなかったとき（配列にも入れられる：<code>{ 50002, "none" }</code>）。音だけのエントリにも効く</td></tr>
   <tr><td><code>sound</code></td><td></td><td><code>"x.wav"</code>、または <code>{ file = "共通.wav", byAction = { [技 ID] = "y.wav" } }</code></td></tr>
   <tr><td><code>execute</code></td><td><code>true</code></td><td><code>false</code> ならドライランだけ</td></tr>
   <tr><td><code>priority</code></td><td><code>"weave"</code></td><td><code>"now"</code> にすると、ほかの動きより先に使う</td></tr>
